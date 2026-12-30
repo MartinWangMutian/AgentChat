@@ -239,7 +239,7 @@ if CommandLine.arguments.contains("--install-node") {
     dispatchMain()
 }
 let app = NSApplication.shared
-let delegate = App()
+let delegate = MainActor.assumeIsolated { App() }
 app.delegate = delegate
 app.setActivationPolicy(.accessory)
 app.run()

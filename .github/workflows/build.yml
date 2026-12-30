@@ -10,24 +10,24 @@ jobs:
   windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with: { node-version: 24 }
       - run: node --test test.mjs
       - run: powershell -ExecutionPolicy Bypass -File packaging\build.ps1
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with: { name: windows, path: dist/AgentChat.exe, if-no-files-found: error }
   mac:
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with: { node-version: 24 }
       - run: node --test test.mjs
       - run: bash packaging/mac/build.sh
       - run: bash packaging/mac/smoke.sh
         timeout-minutes: 5
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with: { name: mac, path: dist/AgentChat-mac.dmg, if-no-files-found: error }
   # 推送 v* 标签时生成草稿 release，检查后再手动发布
   release:
@@ -37,7 +37,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with: { path: files, merge-multiple: true }
       - run: cd files && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
       - run: gh release create "$GITHUB_REF_NAME" files/* --draft --verify-tag --title "AgentChat $GITHUB_REF_NAME" --generate-notes
