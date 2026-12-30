@@ -280,16 +280,20 @@ function startAgent(a) {
       console.log(`NOTIFY ${a.name} 需要你批准一个请求`);
     }
   });
-  r.child.on('close', () => {
+  const ended = () => {
+    if (!r.child) return;
     r.child = null;
     r.approval = null;
     r.status = r.stopping ? 'stopped' : 'error';
     r.detail = r.stopping ? '' : /^FATAL (.*)/m.exec(errors)?.[1] ?? '意外退出，请重新启动。';
-  });
+  };
+  // 主动 disconnect() 之后，Node 只发 exit，不发 close；意外退出时稍等一下，好读完 stderr 里的原因
+  r.child.on('close', ended);
+  r.child.on('exit', () => (r.stopping ? ended() : setTimeout(ended, 500)));
 }
 function stopAgent(id) {
   const r = running.get(id);
-  if (r?.child) { r.stopping = true; r.child.disconnect(); } // 连接器发现断开后会自己收尾退出
+  if (r?.child?.connected) { r.stopping = true; r.child.disconnect(); } // 连接器发现断开后会自己收尾退出
 }
 
 // ---------- 界面接口 ----------

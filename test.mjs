@@ -156,3 +156,42 @@ test('接口报错时，细节只留在本机', async (t) => {
   assert.doesNotMatch(reply, /bad key detail/);
   assert.match(log(), /API key 不对.*bad key detail/);
 });
+
+test('桌面应用：agent 停止后显示已停止，能再启动，重复停止不报错', async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agentchat-app-'));
+  const probe = http.createServer().listen(0, '127.0.0.1');
+  await new Promise((ok) => probe.once('listening', ok));
+  const { port } = probe.address();
+  await new Promise((ok) => probe.close(ok));
+  const app = spawn(process.execPath, [fileURLToPath(new URL('app.mjs', import.meta.url))],
+    { env: { ...process.env, AGENTCHAT_HOME: home, HOME: home, USERPROFILE: home, PORT: String(port) }, stdio: ['pipe', 'pipe', 'inherit'] });
+  t.after(() => app.kill());
+  const [base, token] = await new Promise((ok) => {
+    let out = '';
+    app.stdout.on('data', (d) => { const m = /READY (\S+)\/#(\S+)/.exec(out += d); if (m) ok([m[1], m[2]]); });
+  });
+  const api = async (name, data = {}) => {
+    const r = await fetch(`${base}/api/${name}`, { method: 'POST', headers: { authorization: `Bearer ${token}` }, body: JSON.stringify(data) });
+    const j = await r.json();
+    assert.equal(r.status, 200, j.error);
+    return j;
+  };
+  const until = async (status) => {
+    for (const end = Date.now() + 10000; ;) {
+      const a = (await api('state')).rooms[0].agents[0];
+      if (a.status === status) return a;
+      assert.ok(Date.now() < end, `一直是 ${a.status}，没有变成 ${status}`);
+      await new Promise((ok) => setTimeout(ok, 50));
+    }
+  };
+  const { rooms: [room] } = await api('createRoom', { name: '测试' });
+  await api('addAgent', { room: room.id, name: 'ds', engine: 'api', url: 'http://127.0.0.1:9/v1', model: 'x' });
+  const { id } = await until('idle');
+  for (let i = 0; i < 2; i++) {
+    await api('stopAgent', { id });
+    await api('stopAgent', { id });
+    await until('stopped');
+    await api('startAgent', { id });
+    await until('idle');
+  }
+});
