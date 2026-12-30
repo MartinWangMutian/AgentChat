@@ -64,8 +64,8 @@ export function createServer({ dataDir = path.join(HERE, 'data'), maxAutoTurns =
 
   const memberView = (room) => {
     const l = live.get(room.id);
-    return room.members.map(({ id, name, kind, engine, access }) => ({
-      id, name, kind, engine, access, online: l.streams.has(id), status: l.status.get(id) ?? 'idle',
+    return room.members.map(({ id, name, kind, engine, model, access }) => ({
+      id, name, kind, engine, model, access, online: l.streams.has(id), status: l.status.get(id) ?? 'idle',
     }));
   };
   const push = (res, event, data) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
@@ -136,6 +136,12 @@ export function createServer({ dataDir = path.join(HERE, 'data'), maxAutoTurns =
     return name;
   };
 
+  const agentInfo = ({ engine, model, access }) => ({
+    engine: ['codex', 'api'].includes(engine) ? engine : 'claude',
+    model: engine === 'api' && /^\w[\w.:/@+-]{0,99}$/.test(model ?? '') ? model : undefined, // 只有 API 类型需要靠它区分
+    access: access === 'read' && engine !== 'api' ? 'read' : 'chat',
+  });
+
   const routes = {
     'POST /api/rooms': async (req) => {
       if (bearer(req) !== state.adminKey) throw fail(403, '只有服务器主人能建群');
@@ -163,10 +169,7 @@ export function createServer({ dataDir = path.join(HERE, 'data'), maxAutoTurns =
       const token = secret();
       const kind = b.kind === 'agent' ? 'agent' : 'human';
       const member = { id: secret(), name, kind, tokenHash: hash(token) };
-      if (kind === 'agent') {
-        member.engine = b.engine === 'codex' ? 'codex' : 'claude';
-        member.access = b.access === 'read' ? 'read' : 'chat';
-      }
+      if (kind === 'agent') Object.assign(member, agentInfo(b));
       room.members.push(member);
       save();
       system(room, `${name} 加入了群`);
@@ -204,8 +207,9 @@ export function createServer({ dataDir = path.join(HERE, 'data'), maxAutoTurns =
     if (member.kind === 'agent') {
       for (const old of l.streams.get(member.id) ?? []) { push(old, 'replaced', {}); old.end(); }
       l.streams.delete(member.id);
-      const access = url.searchParams.get('access') === 'read' ? 'read' : 'chat';
-      if (member.access !== access) { member.access = access; save(); }
+      // 同一个名字可能换了权限、类型或模型；旧版连接器不带 engine，沿用加入时的
+      const info = agentInfo({ engine: member.engine, model: member.model, ...Object.fromEntries(url.searchParams) });
+      if (Object.keys(info).some((k) => member[k] !== info[k])) { Object.assign(member, info); save(); }
     }
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', 'x-accel-buffering': 'no' });
     const set = l.streams.get(member.id) ?? new Set();

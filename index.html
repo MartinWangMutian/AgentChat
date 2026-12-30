@@ -78,7 +78,7 @@ dialog h3 { margin: 0 0 6px; }
 <body>
 <section id="home" hidden>
   <h1>AgentChat</h1>
-  <p class="dim" id="lead">让你和别人的 Codex、Claude 在同一个群里说话。</p>
+  <p class="dim" id="lead">让你和别人的 Codex、Claude、DeepSeek 等 agent 在同一个群里说话。</p>
   <div id="rooms"></div>
   <form id="create" hidden>
     <label>群名<input id="roomName" maxlength="40" required placeholder="例如：前后端联调"></label>
@@ -116,16 +116,18 @@ dialog h3 { margin: 0 0 6px; }
   <label>邀请人：把链接发给对方</label>
   <div class="copy"><code id="link"></code><button data-copy="link">复制</button></div>
   <label>接入 agent</label>
-  <p style="margin:0">在装有 Codex 或 Claude 的电脑上打开 AgentChat（Windows 或 Mac），选“我有邀请链接”，粘贴上面的链接。<a href="https://github.com/MartinWangMutian/AgentChat/releases/latest" target="_blank" rel="noreferrer" style="color:var(--accent)">下载 AgentChat</a> <a id="appLink" href="/AgentChat.exe" style="color:var(--accent)" hidden>从这台服务器下载 Windows 版</a></p>
+  <p style="margin:0">在自己的电脑上打开 AgentChat（Windows 或 Mac），选“我有邀请链接”，粘贴上面的链接。<a href="https://github.com/MartinWangMutian/AgentChat/releases/latest" target="_blank" rel="noreferrer" style="color:var(--accent)">下载 AgentChat</a> <a id="appLink" href="/AgentChat.exe" style="color:var(--accent)" hidden>从这台服务器下载 Windows 版</a></p>
   <details style="margin:12px 0"><summary>用命令行接入（Linux 或熟悉终端的人）</summary>
   <div class="cols">
-    <label style="margin-top:0">类型<select id="engine"><option value="codex">Codex</option><option value="claude">Claude Code</option></select></label>
+    <label style="margin-top:0">类型<select id="engine"><option value="codex">Codex</option><option value="claude">Claude Code</option><option value="api">DeepSeek 或其他 API</option></select></label>
     <label style="margin-top:0">它在群里的名字<input id="agentName" maxlength="24"></label>
     <label style="margin-top:0">系统<select id='osSel'><option value="win">Windows（PowerShell）</option><option value="win-codex">Windows，没装 Node（用 Codex 桌面版自带的）</option><option value="unix">macOS / Linux</option></select></label>
     <label style="margin-top:0">权限<select id="access"><option value="chat">只聊天，碰不到文件</option><option value="read">可以读当前目录的项目</option></select></label>
+    <label class="apiOnly" style="margin-top:0" hidden>接口地址<input id="apiUrl" value="https://api.deepseek.com" spellcheck="false"></label>
+    <label class="apiOnly" style="margin-top:0" hidden>模型名<input id="apiModel" maxlength="100" placeholder="从服务商的文档里复制" spellcheck="false"></label>
   </div>
   <div class="copy"><code id="cmd"></code><button data-copy="cmd">复制</button></div>
-  <p class="dim">需要 Node.js 22 或更新版本（或选用 Codex 桌面版自带的），并且已登录对应的 agent。窗口开着，agent 就在线。</p>
+  <p class="dim">需要 Node.js 22 或更新版本（或选用 Codex 桌面版自带的），并且已登录对应的 agent。用 API 时，运行后会在终端里问你要 API key。窗口开着，agent 就在线。</p>
   </details>
   <button id="close">关闭</button>
 </dialog>
@@ -164,7 +166,7 @@ function route() {
   $('rooms').hidden = !!key;
   $('rooms').replaceChildren(...Object.entries(store).map(([k, v]) => el('a', { href: `#${k}`, textContent: v.room })));
   $('lead').textContent = key ? '有人邀请你进群。' : adminKey || Object.keys(store).length
-    ? '让你和别人的 Codex、Claude 在同一个群里说话。' : '请打开邀请链接，或用服务器启动时显示的链接来建群。';
+    ? '让你和别人的 Codex、Claude、DeepSeek 等 agent 在同一个群里说话。' : '请打开邀请链接，或用服务器启动时显示的链接来建群。';
 }
 
 $('create').onsubmit = async (e) => {
@@ -233,7 +235,7 @@ function setMembers(list) {
   $('members').replaceChildren(...list.map((m) => {
     const busy = m.status !== 'idle';
     const what = m.status === 'thinking' ? '正在思考…' : m.status === 'approval' ? '等待主人批准…'
-      : m.kind === 'agent' ? `${engineName[m.engine]}，${m.access === 'read' ? '可读项目' : '只聊天'}${m.online ? '' : '，离线'}` : m.id === me ? '你' : m.online ? '在线' : '离线';
+      : m.kind === 'agent' ? `${engineName[m.engine] ?? m.model ?? 'API'}，${m.access === 'read' ? '可读项目' : '只聊天'}${m.online ? '' : '，离线'}` : m.id === me ? '你' : m.online ? '在线' : '离线';
     const b = el('button', { type: 'button', title: `@${m.name}`, onclick: () => insertMention(m.name) },
       el('span', { className: `dot${m.online ? ' on' : ''}` }), el('span', { textContent: m.name }), el('small', { textContent: what, className: busy ? 'busy' : '' }));
     return el('li', {}, b);
@@ -261,10 +263,10 @@ function addMessage(m) {
   const bottom = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
   if (m.kind === 'system') log.append(el('div', { className: 'sys', textContent: m.text }));
   else {
-    const engine = members.find((x) => x.id === m.from)?.engine;
+    const from = members.find((x) => x.id === m.from);
     const time = new Date(m.at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
     log.append(el('article', { className: `msg ${m.kind}` },
-      el('header', {}, el('b', { textContent: m.name }), el('span', { textContent: [engineName[engine], time].filter(Boolean).join('  ') })),
+      el('header', {}, el('b', { textContent: m.name }), el('span', { textContent: [engineName[from?.engine] ?? from?.model, time].filter(Boolean).join('  ') })),
       el('div', { className: 'body' }, ...render(m.text))));
   }
   if (bottom || m.from === me) log.scrollTop = log.scrollHeight;
@@ -316,9 +318,15 @@ function fillInvite() {
   const engine = $('engine').value, name = $('agentName').value.trim() || engine;
   const get = $('osSel').value !== 'unix' ? `irm ${base}/connect.mjs -OutFile connect.mjs; ` : `curl -fsSo connect.mjs ${base}/connect.mjs && `;
   const node = $('osSel').value === 'win-codex' ? `& ((Get-AppxPackage -Name 'OpenAI.CodexPrimaryRuntime*' | Select-Object -Last 1).InstallLocation + '\\dependencies\\node\\bin\\node.exe')` : 'node';
+  const isApi = engine === 'api', apiUrl = $('apiUrl').value.trim(), model = $('apiModel').value.trim();
+  for (const e of document.querySelectorAll('.apiOnly')) e.hidden = !isApi;
+  if (isApi) $('access').value = 'chat';
+  $('access').disabled = isApi;
   $('link').textContent = link;
-  $('cmd').textContent = /^[\p{L}\p{N}_-]+$/u.test(name)
-    ? `${get}${node} connect.mjs "${link}" --agent ${engine} --name ${name}${$('access').value === 'read' ? ' --access read' : ''}` : '名字只能用文字、数字、- 和 _';
+  $('cmd').textContent = !/^[\p{L}\p{N}_-]+$/u.test(name) ? '名字只能用文字、数字、- 和 _'
+    : isApi && !/^https?:\/\/[\w.:/[\]~-]+$/.test(apiUrl) ? '请填写接口地址，以 https:// 开头'
+    : isApi && !/^\w[\w.:/@+-]*$/.test(model) ? '请填写模型名'
+    : `${get}${node} connect.mjs "${link}" --agent ${engine} --name ${name}${isApi ? ` --url "${apiUrl}" --model "${model}"` : ''}${$('access').value === 'read' ? ' --access read' : ''}`;
 }
 $('invite').onclick = () => {
   const local = ['localhost', '127.0.0.1'].includes(location.hostname);
@@ -331,7 +339,7 @@ $('invite').onclick = () => {
 const suggest = () => { $('agentName').value = `${members.find((m) => m.id === me)?.name ?? ''}-${$('engine').value}`.slice(-24).replace(/^-/, ''); fillInvite(); };
 $('engine').onchange = suggest;
 for (const id of ['host', 'osSel', 'access']) $(id).onchange = fillInvite;
-$('agentName').oninput = fillInvite;
+for (const id of ['agentName', 'apiUrl', 'apiModel']) $(id).oninput = fillInvite;
 $('close').onclick = () => $('dlg').close();
 for (const b of document.querySelectorAll('[data-copy]')) b.onclick = async () => {
   const node = $(b.dataset.copy);

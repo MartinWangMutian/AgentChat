@@ -11,7 +11,8 @@ if "%CMD_NAME%"=="server" goto run
 if "%CMD_NAME%"=="connect" goto run
 echo Usage: agentchat server [--lan]
 echo        agentchat connect "invite-link" --agent codex^|claude --name NAME [--access read]
+echo        agentchat connect "invite-link" --agent api --url API_URL --model MODEL --name NAME
 exit /b 1
 :run
 chcp 65001 >nul
-"%NODE_EXE%" "%~dp0%CMD_NAME%.mjs" %2 %3 %4 %5 %6 %7 %8 %9
+"%NODE_EXE%" "%~dp0%CMD_NAME%.mjs" %*
