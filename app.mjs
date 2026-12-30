@@ -364,7 +364,8 @@ const routes = {
         '-e', 'POSIX path of (choose folder with prompt "选择 agent 可以读取的项目文件夹")'], 10 * 60 * 1000);
       return { dir: out.trim() }; // 取消时是空的
     }
-    const ps = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Add-Type -AssemblyName System.Windows.Forms; $o=New-Object System.Windows.Forms.Form -Property @{TopMost=$true}; $d=New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description='选择 agent 可以读取的项目文件夹'; if($d.ShowDialog($o) -eq 'OK'){$d.SelectedPath}";
+    // 父窗口要真的显示出来（全透明），置顶才有效；否则对话框会被 AgentChat 自己的窗口挡住
+    const ps = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Add-Type -AssemblyName System.Windows.Forms; $o=New-Object System.Windows.Forms.Form -Property @{TopMost=$true; ShowInTaskbar=$false; FormBorderStyle='None'; Opacity=0; StartPosition='CenterScreen'}; $o.Show(); $o.Activate(); $d=New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description='选择 agent 可以读取的项目文件夹'; if($d.ShowDialog($o) -eq 'OK'){$d.SelectedPath}";
     const { out } = await exec('powershell.exe', ['-NoProfile', '-STA', '-EncodedCommand', Buffer.from(ps, 'utf16le').toString('base64')], 10 * 60 * 1000);
     return { dir: out.trim() };
   },
