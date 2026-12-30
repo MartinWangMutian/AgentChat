@@ -141,6 +141,8 @@ const engines = {
     if (!read) off.push('shell_tool', 'unified_exec', 'code_mode_host', 'view_image', 'workspace_dependencies');
     const args = ['exec', '--json', '--ephemeral', '--ignore-user-config', '--ignore-rules', '--skip-git-repo-check', '-s', 'read-only',
       '-c', 'approval_policy="never"', '-c', 'web_search="disabled"', ...off.filter((f) => known.has(f)).flatMap((f) => ['--disable', f])];
+    // 不加这个，Codex 的 WebSocket 不走系统代理；需要代理的网络里，每次回复都要先等近两分钟的重连超时
+    if (known.has('respect_system_proxy')) args.push('--enable', 'respect_system_proxy');
     if (opts.model) args.push('-m', opts.model);
     args.push('-');
     return async (input) => {
