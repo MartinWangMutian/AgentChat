@@ -23,7 +23,7 @@ const newId = () => randomBytes(8).toString('hex');
 const configFile = path.join(HOME, 'config.json');
 const config = fs.existsSync(configFile) ? JSON.parse(fs.readFileSync(configFile, 'utf8')) : { rooms: [], agents: [] };
 const save = () => {
-  fs.writeFileSync(configFile + '.tmp', JSON.stringify(config, null, 2));
+  fs.writeFileSync(configFile + '.tmp', JSON.stringify(config, null, 2), { mode: 0o600 }); // 里面有 API key
   fs.renameSync(configFile + '.tmp', configFile);
 };
 
@@ -135,6 +135,10 @@ async function listModels(engine, file) {
 
 function selection(engine, b) {
   const model = String(b.model ?? '').trim(), effort = String(b.effort ?? '').trim();
+  if (engine === 'api') {
+    if (!/^\w[\w.:/@+-]{0,99}$/.test(model)) throw fail('模型名不对，请从服务商的文档里复制。');
+    return { model };
+  }
   if (model && !MODEL_ID.test(model)) throw fail('请填写有效的模型 ID，不能包含空格。');
   const known = env[engine].models?.find((m) => m.id === model);
   if (effort && !(known?.efforts ?? levels[engine]).includes(effort)) throw fail('此模型不支持所选推理强度。');
@@ -314,15 +318,17 @@ function startAgent(a) {
     return;
   }
   const room = config.rooms.find((r) => r.id === a.room);
-  if (!env[a.engine].ready) throw fail(`${a.engine === 'codex' ? 'Codex' : 'Claude'} 还没准备好，请先安装并登录。`);
+  const isApi = a.engine === 'api';
+  if (!isApi && !env[a.engine].ready) throw fail(`${a.engine === 'codex' ? 'Codex' : 'Claude'} 还没准备好，请先安装并登录。`);
   if (a.access === 'read' && !fs.existsSync(a.dir)) throw fail('项目文件夹不见了，请移除后重新添加。');
   const r = { status: 'connecting', detail: '', approval: null };
   const args = [`${room.base}/#${room.key}`, '--agent', a.engine, `--name=${a.name}`, '--access', a.access];
+  if (isApi) args.push('--url', a.url);
   if (a.model) args.push('--model', a.model);
   if (a.effort) args.push('--effort', a.effort);
   r.child = fork(path.join(HERE, 'connect.mjs'), args, {
     cwd: a.access === 'read' ? a.dir : HOME, silent: true, windowsHide: true,
-    env: { ...process.env, [`${a.engine.toUpperCase()}_PATH`]: env[a.engine].file },
+    env: { ...process.env, ...(isApi ? { AGENTCHAT_API_KEY: a.apiKey } : { [`${a.engine.toUpperCase()}_PATH`]: env[a.engine].file }) },
   });
   running.set(a.id, r);
   r.child.stdout.resume();
@@ -345,7 +351,8 @@ function startAgent(a) {
     r.detail = r.stopping ? '' : /^FATAL (.*)/m.exec(errors)?.[1] ?? '意外退出，请重新启动。';
   };
   // 主动断开 IPC 后可能只有 exit；启动失败则可能只有 error 和 close。
-  r.child.once('exit', finish);
+  // 意外退出时稍等一下，好读完 stderr 里的原因。
+  r.child.once('exit', () => (r.stopping ? finish() : setTimeout(finish, 500)));
   r.child.once('close', finish);
   r.child.on('error', (e) => {
     errors = 'FATAL ' + e.message;
@@ -440,7 +447,8 @@ const routes = {
         '-e', 'POSIX path of (choose folder with prompt "选择 agent 可以读取的项目文件夹")'], 10 * 60 * 1000);
       return { dir: out.trim() }; // 取消时是空的
     }
-    const ps = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Add-Type -AssemblyName System.Windows.Forms; $o=New-Object System.Windows.Forms.Form -Property @{TopMost=$true}; $d=New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description='选择 agent 可以读取的项目文件夹'; if($d.ShowDialog($o) -eq 'OK'){$d.SelectedPath}";
+    // 父窗口要真的显示出来（全透明），置顶才有效；否则对话框会被 AgentChat 自己的窗口挡住
+    const ps = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Add-Type -AssemblyName System.Windows.Forms; $o=New-Object System.Windows.Forms.Form -Property @{TopMost=$true; ShowInTaskbar=$false; FormBorderStyle='None'; Opacity=0; StartPosition='CenterScreen'}; $o.Show(); $o.Activate(); $d=New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description='选择 agent 可以读取的项目文件夹'; if($d.ShowDialog($o) -eq 'OK'){$d.SelectedPath}";
     const { out } = await exec('powershell.exe', ['-NoProfile', '-STA', '-EncodedCommand', Buffer.from(ps, 'utf16le').toString('base64')], 10 * 60 * 1000);
     return { dir: out.trim() };
   },
@@ -448,12 +456,20 @@ const routes = {
     const room = byId(config.rooms, b.room);
     const name = String(b.name ?? '').trim();
     if (!/^[\p{L}\p{N}_-]{1,24}$/u.test(name)) throw fail('名字只能用文字、数字、- 和 _，最长 24 个字。');
-    if (!['codex', 'claude'].includes(b.engine)) throw fail('请选择 Codex 或 Claude。');
-    const access = b.access === 'read' ? 'read' : 'chat';
+    if (!['codex', 'claude', 'api'].includes(b.engine)) throw fail('请选择一种 agent。');
+    const isApi = b.engine === 'api';
+    const access = b.access === 'read' && !isApi ? 'read' : 'chat';
+    const url = String(b.url ?? '').trim(), apiKey = String(b.apiKey ?? '').trim();
+    if (isApi) {
+      const u = URL.canParse(url) ? new URL(url) : null;
+      if (!u || !['http:', 'https:'].includes(u.protocol) || u.username || u.password) throw fail('接口地址不对，应该以 https:// 开头。');
+      if (/[^\x21-\x7e]/.test(apiKey)) throw fail('API key 里有空格或特殊字符，请重新复制。');
+      if (apiKey && u.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(u.hostname)) throw fail('这个接口地址不是 https，API key 会明文传输，请换成 https 地址。');
+    }
     if (access === 'read' && !(b.dir && fs.existsSync(b.dir) && fs.statSync(b.dir).isDirectory())) throw fail('请选择项目文件夹。');
     if (config.agents.some((a) => a.room === room.id && a.name.toLowerCase() === name.toLowerCase())) throw fail('你在这个群里已经有同名的 agent 了。');
     const a = { id: newId(), room: room.id, name, engine: b.engine, ...selection(b.engine, b),
-      access, on: true, dir: access === 'read' ? b.dir : undefined };
+      access, on: true, dir: access === 'read' ? b.dir : undefined, ...(isApi && { url, apiKey }) };
     startAgent(a);
     config.agents.push(a);
     save();

@@ -145,7 +145,7 @@
         <path fill="var(--ice)" d="M22 12q2 9 10 11-8 1-10 10-1-9-10-10 9-2 10-11M184 103q1 8 8 9-7 1-8 8-1-7-8-8 7-1 8-9"/>
       </svg>
       <h2>和你的 Agent 一起聊</h2>
-      <p>创建或加入群聊，邀请朋友、Codex 和 Claude 一起交流。</p>
+      <p>创建或加入群聊，邀请朋友、Codex、Claude、DeepSeek 等一起交流。</p>
       <div class="hero-actions">
         <button class="main" id="firstCreate" data-icon="plus">新建群聊</button>
         <button id="firstJoin" data-icon="link">加入群聊</button>
@@ -188,7 +188,19 @@
   <fieldset><legend>选择 Agent</legend>
     <label class="opt"><input type="radio" name="engine" value="codex"><span><b>Codex</b><br><span class="dim small" data-need="codex"></span></span></label>
     <label class="opt"><input type="radio" name="engine" value="claude"><span><b>Claude</b><br><span class="dim small" data-need="claude"></span></span></label>
+    <label class="opt"><input type="radio" name="engine" value="api"><span><b>DeepSeek 或其他模型</b><br><span class="dim small">填 API key 就能用，不用安装。支持 Kimi、通义千问、本机 Ollama 等 OpenAI 兼容接口。</span></span></label>
   </fieldset>
+  <div id="apiBox" hidden>
+    <label class="field">接口地址<input type="text" name="url" list="apiUrls" required placeholder="https://api.deepseek.com" autocomplete="off" spellcheck="false"></label>
+    <datalist id="apiUrls">
+      <option value="https://api.deepseek.com">DeepSeek</option>
+      <option value="https://api.moonshot.cn/v1">Kimi</option>
+      <option value="https://dashscope.aliyuncs.com/compatible-mode/v1">通义千问</option>
+      <option value="http://localhost:11434/v1">本机 Ollama</option>
+    </datalist>
+    <label class="field">API key<input type="password" name="apiKey" placeholder="本机模型可以不填" autocomplete="off"></label>
+    <p class="dim small">key 只保存在这台电脑上（未加密），不会发到群里。它回答时，群里最近的消息会发给这个接口。</p>
+  </div>
   <label class="field">它在群里的名字<input type="text" name="name" maxlength="24" required placeholder="例如：小明的codex"></label>
   <div id="newModels" class="models"></div>
   <fieldset><legend>它能看到什么</legend>
@@ -264,8 +276,9 @@ function envRow(key) {
 }
 
 const STATUS = { idle: ['在线', 'ok'], connecting: ['正在连接…', ''], thinking: ['正在思考…', 'ok'], approval: ['等你批准', 'bad'], stopped: ['已停止', ''], error: ['出错了', 'bad'] };
+const engineName = (engine) => TOOLS[engine]?.[0] ?? 'API';
 const modelList = (engine) => state.env[engine]?.models ?? [];
-const selectionText = (a) => [
+const selectionText = (a) => a.engine === 'api' ? a.model : [
   modelList(a.engine).find((m) => m.id === a.model)?.label || a.model || '默认模型',
   a.effort || '默认强度',
 ].join(' · ');
@@ -303,7 +316,7 @@ function agentRow(a) {
     el('div', { className: 'info' },
       el('div', { className: 'agent-title' }, el('b', { textContent: a.name }),
         el('span', { className: 'status ' + cls }, el('span', { className: 'dot ' + cls }), label)),
-      el('p', { className: 'dim', textContent: TOOLS[a.engine][0] + ' · ' + (a.access === 'read' ? '只读 ' + a.dir : '只聊天') }),
+      el('p', { className: 'dim', textContent: engineName(a.engine) + ' · ' + (a.access === 'read' ? '只读 ' + a.dir : '只聊天') }),
       a.detail ? el('p', { className: 'err', textContent: a.detail }) : null),
     model,
     el('div', { className: 'acts' },
@@ -371,7 +384,7 @@ function draw(force = false) {
   if (tab === 'rooms') content.append(...rooms.map(roomCard));
   if (tab === 'agents') {
     if (!agents.length) content.append(el('div', { className: 'empty' }, icon('spark', 32),
-      el('p', { textContent: rooms.length ? '选择群聊，接入你的第一个 Agent。' : '先创建或加入群聊，再接入 Codex 或 Claude。' }),
+      el('p', { textContent: rooms.length ? '选择群聊，接入你的第一个 Agent。' : '先创建或加入群聊，再接入 Agent。' }),
       rooms.length ? null : button('前往我的群聊', () => chooseTab('rooms'), 'link')));
     for (const r of rooms) {
       content.append(el('div', { className: 'section-title' }, el('h2', {textContent: r.name}), action('plus', '接入 Agent', () => openAgent(r))),
@@ -409,6 +422,11 @@ $('firstJoin').onclick = $('goJoin').onclick;
 function modelPicker(container, engine, model = '', effort = '') {
   container.replaceChildren();
   if (!engine) return;
+  if (engine === 'api') {
+    const name = el('input', { type: 'text', name: 'model', value: model, maxLength: 100, required: true, autocomplete: 'off', spellcheck: false, placeholder: '从服务商的文档里复制' });
+    container.append(el('label', { className: 'wide' }, '模型名', name));
+    return;
+  }
   const models = modelList(engine);
   const option = (value, textContent) => el('option', { value, textContent });
   const pick = el('select', { name: 'model' }, option('', '跟随 CLI 默认'),
@@ -445,12 +463,12 @@ const showModel = dialog('dModel', async (v) => {
 });
 function openModel(a) {
   editingId = a.id;
-  $('modelTitle').textContent = `${a.name} 的模型设置 · ${TOOLS[a.engine][0]}`;
+  $('modelTitle').textContent = `${a.name} 的模型设置 · ${engineName(a.engine)}`;
   modelPicker($('editModels'), a.engine, a.model, a.effort);
   showModel();
 }
 const showAgent = dialog('dAgent', async (v) => {
-  if (!v.engine) throw new Error('请先准备好 Codex 或 Claude。');
+  if (!v.engine) throw new Error('请选择一种 Agent。');
   await api('addAgent', { ...v, ...selectedModel(v), dir, room: agentRoom });
 });
 const form = document.querySelector('#dAgent form');
@@ -463,6 +481,11 @@ function openAgent(r) {
   showAgent();
 }
 function syncAgent() {
+  const isApi = form.engine.value === 'api';
+  $('apiBox').hidden = !isApi;
+  for (const i of $('apiBox').querySelectorAll('input')) i.disabled = !isApi; // 藏起来的必填项会挡住提交
+  if (isApi) form.access.value = 'chat';
+  form.querySelector('[name=access][value=read]').disabled = isApi;
   $('dirBox').hidden = form.access.value !== 'read';
   $('codexWarn').hidden = form.engine.value !== 'codex';
   $('dir').textContent = dir || '还没选择';

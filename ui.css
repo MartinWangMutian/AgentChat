@@ -72,6 +72,7 @@ input[type=radio] { accent-color: var(--accent); margin: 3px 0; }
 }
 .avatar.codex { background: #202127; color: #fff; }
 .avatar.claude { background: #f9e8de; color: #b7512b; }
+.avatar.api { background: #e2e9fb; color: #2f55b8; }
 .avatar.tailscale { background: var(--fill); color: var(--ink); }
 .avatar.person { background: #dfe7f0; color: #42536a; }
 .dot { display: inline-block; flex: none; width: 8px; height: 8px; background: #97979d; border-radius: 50%; }

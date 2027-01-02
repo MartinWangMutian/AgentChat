@@ -14,6 +14,7 @@ if "%CMD_NAME%"=="server" goto run
 if "%CMD_NAME%"=="connect" goto run
 echo Usage: agentchat server [--lan]
 echo        agentchat connect "invite-link" --agent codex^|claude --name NAME [--access read] [--model MODEL] [--effort LEVEL]
+echo        agentchat connect "invite-link" --agent api --url API_URL --model MODEL --name NAME
 exit /b 1
 :run
 chcp 65001 >nul

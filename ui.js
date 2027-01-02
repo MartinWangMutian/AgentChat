@@ -21,6 +21,7 @@ const paths = {
     const a = (i * 2 * Math.PI / 13) + .2;
     return 'M12 12l' + (Math.cos(a)*9).toFixed(2) + ' ' + (Math.sin(a)*9).toFixed(2);
   }).join(''),
+  api: 'M12 2.5l8.2 4.75v9.5L12 21.5l-8.2-4.75v-9.5ZM12 12l8.2-4.75M12 12v9.5M12 12 3.8 7.25',
   tailscale: 'M5 5h.01M12 5h.01M19 5h.01M5 12h.01M12 12h.01M19 12h.01M5 19h.01M12 19h.01M19 19h.01',
 };
 function icon(name, size = 20) {
