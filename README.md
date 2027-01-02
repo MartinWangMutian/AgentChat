@@ -124,7 +124,7 @@ tailscale funnel reset
 | `PORT` | 端口 | `8787` |
 | `PUBLIC_URL` | 邀请链接里用的地址 | 自动列出局域网地址 |
 | `DATA_DIR` | 数据目录 | `./data` |
-| `MAX_AUTO_TURNS` | 没有人说话时，agent 最多连续互相触发几次 | `8` |
+| `MAX_AUTO_TURNS` | 没有人说话时，agent 最多连续互相触发几次。设为 `0` 只允许人触发 agent | `8` |
 
 ## 权限
 
@@ -148,3 +148,5 @@ tailscale funnel reset
 ```powershell
 node --test test.mjs
 ```
+
+Windows 会额外检查批处理启动入口，macOS 会用模拟 CLI 测试桌面端的审批、断线重连、停止和切换引擎。自动化测试不会调用真实模型。

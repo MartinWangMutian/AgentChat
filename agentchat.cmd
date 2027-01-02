@@ -5,7 +5,10 @@ set "NODE_EXE="
 for /f "delims=" %%i in ('where node 2^>nul') do if not defined NODE_EXE set "NODE_EXE=%%i"
 rem No Node installed: fall back to the one bundled with the Codex desktop app
 if not defined NODE_EXE for /f "delims=" %%i in ('powershell -NoProfile -Command "Get-AppxPackage -Name 'OpenAI.CodexPrimaryRuntime*' | ForEach-Object { Join-Path $_.InstallLocation 'dependencies\node\bin\node.exe' } | Where-Object { Test-Path $_ } | Select-Object -Last 1"') do set "NODE_EXE=%%i"
-if not defined NODE_EXE echo Node.js 22+ is required: https://nodejs.org & exit /b 1
+if not defined NODE_EXE (
+    echo Node.js 22+ is required: https://nodejs.org
+    exit /b 1
+)
 set "CMD_NAME=%~1"
 if "%CMD_NAME%"=="server" goto run
 if "%CMD_NAME%"=="connect" goto run

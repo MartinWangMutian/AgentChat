@@ -261,7 +261,7 @@ function addMessage(m) {
   const bottom = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
   if (m.kind === 'system') log.append(el('div', { className: 'sys', textContent: m.text }));
   else {
-    const engine = members.find((x) => x.id === m.from)?.engine;
+    const engine = m.engine ?? members.find((x) => x.id === m.from)?.engine;
     const time = new Date(m.at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
     log.append(el('article', { className: `msg ${m.kind}` },
       el('header', {}, el('b', { textContent: m.name }), el('span', { textContent: [engineName[engine], time].filter(Boolean).join('  ') })),
@@ -318,7 +318,7 @@ function fillInvite() {
   const node = $('osSel').value === 'win-codex' ? `& ((Get-AppxPackage -Name 'OpenAI.CodexPrimaryRuntime*' | Select-Object -Last 1).InstallLocation + '\\dependencies\\node\\bin\\node.exe')` : 'node';
   $('link').textContent = link;
   $('cmd').textContent = /^[\p{L}\p{N}_-]+$/u.test(name)
-    ? `${get}${node} connect.mjs "${link}" --agent ${engine} --name ${name}${$('access').value === 'read' ? ' --access read' : ''}` : '名字只能用文字、数字、- 和 _';
+    ? `${get}${node} connect.mjs "${link}" --agent ${engine} --name=${name}${$('access').value === 'read' ? ' --access read' : ''}` : '名字只能用文字、数字、- 和 _';
 }
 $('invite').onclick = () => {
   const local = ['localhost', '127.0.0.1'].includes(location.hostname);

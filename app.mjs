@@ -258,12 +258,16 @@ async function post(url, data, token = '') {
 
 const running = new Map(); // agent id -> { child, status, detail, approval }
 function startAgent(a) {
-  if (running.get(a.id)?.child) return;
+  const previous = running.get(a.id);
+  if (previous?.child) {
+    if (previous.stopping) throw fail('正在停止，请稍后再启动。');
+    return;
+  }
   const room = config.rooms.find((r) => r.id === a.room);
   if (!env[a.engine].ready) throw fail(`${a.engine === 'codex' ? 'Codex' : 'Claude'} 还没准备好，请先安装并登录。`);
   if (a.access === 'read' && !fs.existsSync(a.dir)) throw fail('项目文件夹不见了，请移除后重新添加。');
   const r = { status: 'connecting', detail: '', approval: null };
-  r.child = fork(path.join(HERE, 'connect.mjs'), [`${room.base}/#${room.key}`, '--agent', a.engine, '--name', a.name, '--access', a.access], {
+  r.child = fork(path.join(HERE, 'connect.mjs'), [`${room.base}/#${room.key}`, '--agent', a.engine, `--name=${a.name}`, '--access', a.access], {
     cwd: a.access === 'read' ? a.dir : HOME, silent: true, windowsHide: true,
     env: { ...process.env, [`${a.engine.toUpperCase()}_PATH`]: env[a.engine].file },
   });
@@ -272,6 +276,7 @@ function startAgent(a) {
   let errors = '';
   r.child.stderr.setEncoding('utf8').on('data', (d) => { errors = (errors + d).slice(-4000); });
   r.child.on('message', (m) => {
+    if (r.stopping || !r.child) return;
     if (m.type === 'status') { r.status = m.status; r.detail = m.detail ?? ''; if (m.status !== 'approval') r.approval = null; }
     if (m.type === 'approval') {
       r.status = 'approval';
@@ -279,16 +284,27 @@ function startAgent(a) {
       console.log(`NOTIFY ${a.name} 需要你批准一个请求`);
     }
   });
-  r.child.on('close', () => {
+  const finish = () => {
+    if (!r.child) return;
     r.child = null;
     r.approval = null;
     r.status = r.stopping ? 'stopped' : 'error';
     r.detail = r.stopping ? '' : /^FATAL (.*)/m.exec(errors)?.[1] ?? '意外退出，请重新启动。';
+  };
+  // 主动断开 IPC 后可能只有 exit；启动失败则可能只有 error 和 close。
+  r.child.once('exit', finish);
+  r.child.once('close', finish);
+  r.child.on('error', (e) => {
+    errors = 'FATAL ' + e.message;
+    if (!r.child?.pid) finish();
   });
 }
 function stopAgent(id) {
   const r = running.get(id);
-  if (r?.child) { r.stopping = true; r.child.disconnect(); } // 连接器发现断开后会自己收尾退出
+  if (!r?.child || r.stopping) return;
+  r.stopping = true;
+  r.approval = null;
+  if (r.child.connected) r.child.disconnect();
 }
 
 // ---------- 界面接口 ----------
@@ -390,7 +406,7 @@ const routes = {
   },
   approve: (b) => {
     const r = running.get(b.id);
-    if (!r?.approval) throw fail('这个请求已经处理过了。');
+    if (!r?.approval || !r.child?.connected) throw fail('这个请求已经处理过了。');
     r.approval = null;
     r.status = 'idle';
     r.child.send({ type: 'approval', ok: b.ok === true });

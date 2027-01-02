@@ -33,7 +33,42 @@ export function findMentions(text, members) {
   return { ids: found, all };
 }
 
-export function createServer({ dataDir = path.join(HERE, 'data'), maxAutoTurns = 8, publicUrls = [], appFile } = {}) {
+function loadMessages(file) {
+  if (!fs.existsSync(file)) return [];
+  const raw = fs.readFileSync(file);
+  const lines = raw.toString('utf8').split('\n');
+  const messages = [];
+  for (const [i, line] of lines.entries()) {
+    if (!line.trim()) continue;
+    try {
+      const msg = JSON.parse(line);
+      if (!Number.isSafeInteger(msg?.seq) || msg.seq <= 0) throw new Error('无效的消息编号');
+      messages.push(msg);
+    } catch {
+      // 保留损坏的原始字节，避免一次写入中断影响所有群。
+      if (i === lines.length - 1) {
+        const offset = raw.lastIndexOf(10) + 1;
+        const backup = `${file}.${Date.now()}.partial`;
+        fs.writeFileSync(backup, raw.subarray(offset), { flag: 'wx', mode: 0o600 });
+        fs.truncateSync(file, offset);
+        console.warn(`不完整的最后一条消息已备份到 ${backup}`);
+        return messages;
+      }
+      console.warn(`跳过损坏的消息，原文保留在 ${file} 第 ${i + 1} 行`);
+    }
+  }
+  // 最后一个 JSON 已写完、换行还没写完时，避免下一条消息粘在同一行。
+  if (raw.length && raw.at(-1) !== 10) fs.appendFileSync(file, '\n');
+  return messages;
+}
+
+function autoTurnLimit() {
+  const value = process.env.MAX_AUTO_TURNS?.trim();
+  const limit = Number(value);
+  return value && Number.isSafeInteger(limit) && limit >= 0 ? limit : 8;
+}
+
+export function createServer({ dataDir = path.join(HERE, 'data'), maxAutoTurns = autoTurnLimit(), publicUrls = [], appFile } = {}) {
   fs.mkdirSync(dataDir, { recursive: true });
   const stateFile = path.join(dataDir, 'state.json');
   const state = fs.existsSync(stateFile)
@@ -49,9 +84,7 @@ export function createServer({ dataDir = path.join(HERE, 'data'), maxAutoTurns =
   const live = new Map();
   const logFile = (room) => path.join(dataDir, `${room.id}.jsonl`);
   const openRoom = (room) => {
-    const messages = fs.existsSync(logFile(room))
-      ? fs.readFileSync(logFile(room), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))
-      : [];
+    const messages = loadMessages(logFile(room));
     live.set(room.id, {
       messages: messages.slice(-HISTORY),
       seq: messages.at(-1)?.seq ?? 0,
@@ -102,8 +135,8 @@ export function createServer({ dataDir = path.join(HERE, 'data'), maxAutoTurns =
       targets = targets.slice(0, l.turnsLeft);
       l.turnsLeft -= targets.length;
     }
-    const msg = addMessage(room, { kind: member.kind, from: member.id, name: member.name, text, targets });
-    if (exhausted) system(room, 'agent 之间的自动对话已暂停。任何人发一条消息就能让它们继续。');
+    const msg = addMessage(room, { kind: member.kind, from: member.id, name: member.name, engine: member.engine, text, targets });
+    if (exhausted && maxAutoTurns > 0) system(room, 'agent 之间的自动对话已暂停。任何人发一条消息就能让它们继续。');
     return msg;
   };
 
@@ -205,7 +238,12 @@ export function createServer({ dataDir = path.join(HERE, 'data'), maxAutoTurns =
       for (const old of l.streams.get(member.id) ?? []) { push(old, 'replaced', {}); old.end(); }
       l.streams.delete(member.id);
       const access = url.searchParams.get('access') === 'read' ? 'read' : 'chat';
-      if (member.access !== access) { member.access = access; save(); }
+      const requested = url.searchParams.get('engine');
+      const engine = ['claude', 'codex'].includes(requested) ? requested : member.engine;
+      if (member.access !== access || member.engine !== engine) {
+        Object.assign(member, { access, engine });
+        save();
+      }
     }
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', 'x-accel-buffering': 'no' });
     const set = l.streams.get(member.id) ?? new Set();
@@ -280,7 +318,6 @@ if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import
   const { server, adminKey } = createServer({
     publicUrls,
     dataDir: process.env.DATA_DIR || undefined,
-    maxAutoTurns: Number(process.env.MAX_AUTO_TURNS) || 8,
   });
   server.on('error', (e) => {
     console.error(e.code === 'EADDRINUSE' ? `端口 ${port} 已被占用，可以用环境变量 PORT 换一个。` : e);

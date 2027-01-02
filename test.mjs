@@ -2,6 +2,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { setTimeout as sleep } from 'node:timers/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createServer, findMentions } from './server.mjs';
@@ -17,7 +20,7 @@ async function start(t, options = {}) {
     const r = await fetch(base + route, { method: 'POST', headers: { authorization: `Bearer ${token}` }, body: JSON.stringify(data) });
     return { status: r.status, ...(await r.json()) };
   };
-  return { base, call, adminKey, dataDir, stop };
+  return { base, call, adminKey, dataDir, stop, server };
 }
 async function group(s) {
   const { key } = await s.call('/api/rooms', { name: '测试' }, s.adminKey);
@@ -82,4 +85,164 @@ test('重启后身份和消息还在，重连只补发漏掉的', async (t) => {
   for await (const c of r.body.pipeThrough(new TextDecoderStream())) { buf += c; if (buf.includes('event: members')) break; }
   assert.match(buf, /漏掉的/);
   assert.doesNotMatch(buf, /旧消息/);
+});
+
+test('MAX_AUTO_TURNS=0 允许人叫 agent，但禁止 agent 互相触发', async (t) => {
+  const old = process.env.MAX_AUTO_TURNS;
+  process.env.MAX_AUTO_TURNS = '0';
+  t.after(() => {
+    if (old === undefined) delete process.env.MAX_AUTO_TURNS;
+    else process.env.MAX_AUTO_TURNS = old;
+  });
+  const s = await start(t);
+  const g = await group(s);
+  assert.deepEqual((await s.call('/api/messages', { text: '@all 开始' }, g.human.token)).targets, [g.a.id, g.b.id]);
+  assert.deepEqual((await s.call('/api/messages', { text: '@claude-b 继续' }, g.a.token)).targets, []);
+});
+
+test('日志末尾中断时备份原始字节，完整记录缺换行时仍可继续追加', async (t) => {
+  const s = await start(t);
+  const { human } = await group(s);
+  const last = await s.call('/api/messages', { text: '保留' }, human.token);
+  await s.stop();
+  const log = path.join(s.dataDir, fs.readdirSync(s.dataDir).find((f) => f.endsWith('.jsonl')));
+  const partial = Buffer.from('{"seq":5,"text":"中文').subarray(0, -1);
+  fs.appendFileSync(log, partial);
+  const s2 = await start(t, { dataDir: s.dataDir });
+  const backup = fs.readdirSync(s.dataDir).find((f) => f.endsWith('.partial'));
+  assert.deepEqual(fs.readFileSync(path.join(s.dataDir, backup)), partial);
+  assert.equal((await s2.call('/api/messages', { text: '恢复' }, human.token)).seq, last.seq + 1);
+  await s2.stop();
+  fs.truncateSync(log, fs.statSync(log).size - 1);
+  const s3 = await start(t, { dataDir: s.dataDir });
+  assert.equal((await s3.call('/api/messages', { text: '追加' }, human.token)).seq, last.seq + 2);
+  const records = fs.readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  assert.deepEqual(records.slice(-3).map((m) => m.text), ['保留', '恢复', '追加']);
+});
+
+test('同一身份更换引擎，保留每条消息发送时的引擎', async (t) => {
+  const s = await start(t);
+  const { b } = await group(s);
+  const send = () => s.call('/api/messages', { text: '测试' }, b.token);
+  assert.equal((await send()).engine, 'claude');
+  const events = await fetch(s.base + '/api/events?engine=codex', { headers: { authorization: 'Bearer ' + b.token } });
+  assert.equal(events.status, 200);
+  await events.body.cancel();
+  assert.equal((await send()).engine, 'codex');
+  const state = JSON.parse(fs.readFileSync(path.join(s.dataDir, 'state.json'), 'utf8'));
+  assert.equal(state.rooms[0].members.find((m) => m.id === b.id).engine, 'codex');
+  const records = fs.readFileSync(path.join(s.dataDir, state.rooms[0].id + '.jsonl'), 'utf8');
+  assert.deepEqual(records.trim().split('\n').slice(-2).map((s) => JSON.parse(s).engine), ['claude', 'codex']);
+});
+
+test('Windows 批处理能进入 Node 连接器并显示用法', { skip: process.platform !== 'win32' }, () => {
+  const result = spawnSync('cmd.exe', ['/d', '/c', 'agentchat.cmd', 'connect'], {
+    cwd: import.meta.dirname, encoding: 'utf8', timeout: 15000,
+  });
+  // 不传邀请链接，验证运行到了 connect.mjs，而不会真的连接服务器。
+  assert.match(result.stderr, /node connect\.mjs/);
+});
+
+async function until(check, label) {
+  for (let i = 0; i < 200; i++) {
+    const value = await check();
+    if (value) return value;
+    await sleep(50);
+  }
+  assert.fail('等待超时：' + label);
+}
+
+test('桌面端：连字符名字、断线审批、长上下文、停止重启和同名切换引擎', {
+  skip: process.platform !== 'darwin', timeout: 30000,
+}, async (t) => {
+  const s = await start(t);
+  const { key, human } = await group(s);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentchat 桌面-'));
+  // 隔离 HOME 和 PATH。测试用的两个 CLI 只把输入写入临时目录，不请求模型。
+  const script = `#!/bin/sh
+case "$1" in
+  auth) echo '{"loggedIn":true}' ;;
+  login) echo 'Logged in' ;;
+  features) echo 'shell_tool stable true' ;;
+  -p) cat > "$HOME/prompt"; echo '{"result":"Claude OK"}' ;;
+  exec) cat > "$HOME/prompt"; echo '{"type":"item.completed","item":{"type":"agent_message","text":"Codex OK"}}' ;;
+  *) exit 1 ;;
+esac
+`;
+  for (const name of ['codex', 'claude', 'tailscale']) fs.writeFileSync(path.join(dir, name), script, { mode: 0o700 });
+  const panel = spawn(process.execPath, [path.join(import.meta.dirname, 'app.mjs')], {
+    cwd: dir, env: { HOME: dir, TMPDIR: dir, AGENTCHAT_HOME: dir, AGENTCHAT_WATCH_STDIN: '1',
+      PATH: dir + ':/usr/bin:/bin', SHELL: '/usr/bin/false' },
+  });
+  t.after(async () => {
+    if (panel.exitCode === null && !panel.signalCode) {
+      const exited = once(panel, 'exit');
+      panel.stdin.end();
+      await exited;
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  let output = '';
+  panel.stdout.on('data', (d) => { output += d; });
+  const url = new URL(await until(() => /^READY (.+)$/m.exec(output)?.[1], '面板启动'));
+  const api = async (name, body = {}) => {
+    const res = await fetch(url.origin + '/api/' + name, { method: 'POST', body: JSON.stringify(body),
+      headers: { authorization: 'Bearer ' + url.hash.slice(1) } });
+    const data = await res.json();
+    assert.equal(res.status, 200, data.error);
+    return data;
+  };
+  await until(async () => {
+    const { env } = await api('state');
+    return env.claude.ready && env.codex.ready;
+  }, '模拟 CLI 就绪');
+  const room = (await api('joinRoom', { link: s.base + '/#' + key })).rooms[0].id;
+  const add = (engine, access) => api('addAgent', { room, name: '-bot', engine, access, dir });
+  const agent = async () => (await api('state')).rooms[0].agents[0];
+  const status = (expected) => until(async () => {
+    const a = await agent();
+    assert.notEqual(a.status, 'error', a.detail);
+    return a.status === expected && a;
+  }, expected);
+  const send = (text) => s.call('/api/messages', { text }, human.token);
+  const log = path.join(s.dataDir, fs.readdirSync(s.dataDir).find((f) => f.endsWith('.jsonl')));
+  const replies = () => fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((m) => m.name === '-bot');
+  await add('claude', 'read');
+  const { id } = await status('idle');
+  const original = '@-bot 保留这个问题';
+  await send(original);
+  await status('approval');
+  const reconnected = new Promise((resolve) => {
+    const observe = (req) => {
+      if (req.url.startsWith('/api/events?')) { s.server.off('request', observe); resolve(true); }
+    };
+    s.server.on('request', observe);
+  });
+  s.server.closeAllConnections();
+  await reconnected;
+  await send('X'.repeat(20000));
+  await send('Y'.repeat(20000));
+  assert.equal((await agent()).approval[0].text, original);
+  await api('approve', { id, ok: true });
+  await until(() => replies().length, '首次回答');
+  const prompt = fs.readFileSync(path.join(dir, 'prompt'), 'utf8');
+  assert.ok(prompt.includes(original));
+  assert.ok(!prompt.includes('Y'.repeat(100)));
+  await send('@-bot 再问一次');
+  await status('approval');
+  await api('approve', { id, ok: false });
+  await until(() => replies().length === 2, '拒绝第二次请求');
+  await api('stopAgent', { id });
+  await api('stopAgent', { id });
+  await status('stopped');
+  await api('startAgent', { id });
+  await status('idle');
+  await api('removeAgent', { id });
+  await add('codex', 'chat');
+  await status('idle');
+  await send('@-bot 切换后');
+  await until(() => replies().length === 3, '切换后回答');
+  assert.deepEqual(replies().map((m) => [m.engine, m.text]), [
+    ['claude', 'Claude OK'], ['claude', '主人没有批准这次请求。'], ['codex', 'Codex OK'],
+  ]);
 });

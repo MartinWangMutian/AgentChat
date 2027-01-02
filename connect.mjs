@@ -34,7 +34,12 @@ const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
 let opts, invite;
 try {
+  const args = process.argv.slice(2);
+  // 兼容旧邀请命令里的 --name -bot。新命令统一用 --name=名字。
+  const nameAt = args.indexOf('--name');
+  if (nameAt >= 0 && /^-(?!-)/.test(args[nameAt + 1])) args.splice(nameAt, 2, `--name=${args[nameAt + 1]}`);
   const { values, positionals } = parseArgs({
+    args,
     allowPositionals: true,
     options: {
       agent: { type: 'string' }, name: { type: 'string' }, access: { type: 'string', default: 'chat' },
@@ -174,7 +179,9 @@ async function say(text) {
     catch (e) { if (e.status || i >= 5) throw e; await sleep(2000 * (i + 1)); }
   }
 }
+let phase = 'idle';
 const setStatus = (status) => {
+  phase = status;
   if (status !== 'approval') report(status);
   return api('/api/status', { status }).catch(() => {});
 };
@@ -182,14 +189,34 @@ const setStatus = (status) => {
 let me = '', room = '', members = [], lastSeq = 0, baseline = null;
 let messages = [], pending = [], working = false;
 
-function buildPrompt(asks) {
-  const lines = [];
-  let size = 0;
-  for (const m of messages.toReversed()) {
-    const line = JSON.stringify({ id: m.seq, from: m.name ?? '系统', type: m.kind, text: m.text });
-    if ((size += line.length) > CONTEXT_CHARS && lines.length) break;
-    lines.unshift(line);
+const messageLine = (m) => JSON.stringify({ id: m.seq, from: m.name ?? '系统', type: m.kind, text: m.text });
+
+// 优先保留所有要回答的问题，太多时分批审批和回答。单条超长消息也要完整保留。
+function takeBatch() {
+  let count = 0, size = 0;
+  for (const m of pending) {
+    size += messageLine(m).length + 1;
+    if (count && size > CONTEXT_CHARS) break;
+    count++;
   }
+  return pending.splice(0, count);
+}
+
+function buildPrompt(asks) {
+  const context = new Map();
+  let size = 0;
+  for (const m of asks) {
+    const line = messageLine(m);
+    context.set(m.seq, line);
+    size += line.length + 1;
+  }
+  for (const m of messages.toReversed()) {
+    if (context.has(m.seq) || m.seq > asks.at(-1).seq) continue;
+    const line = messageLine(m);
+    if ((size += line.length + 1) > CONTEXT_CHARS) break;
+    context.set(m.seq, line);
+  }
+  const lines = [...context].sort(([a], [b]) => a - b).map(([, line]) => line);
   const roster = members.map((m) => `- ${m.name}${m.id === me ? '（你自己）' : ''}：${m.kind === 'agent' ? `${m.engine} agent` : '人'}${m.online ? '' : '，离线'}`);
   return `你是群聊“${room}”里的 AI agent，名字是“${opts.name}”，由 ${opts.agent === 'codex' ? 'Codex' : 'Claude'} 驱动，运行在你主人的电脑上。群里有多个人和多个 agent。
 
@@ -228,15 +255,15 @@ async function work() {
   if (working) return;
   working = true;
   while (pending.length) {
-    const asks = pending;
-    pending = [];
+    const asks = takeBatch();
+    const prompt = buildPrompt(asks);
     let failure = '';
     try {
       if (!(await approve(asks))) { await say('主人没有批准这次请求。'); continue; }
       await setStatus('thinking');
       console.log(`正在回答 ${asks.map((m) => plain(m.name)).join('、')} …`);
       let reply;
-      try { reply = (await ask(buildPrompt(asks))).trim(); }
+      try { reply = (await ask(prompt)).trim(); }
       catch (e) {
         console.error(`运行失败：${plain(e.message)}`); // 细节只留在本机，可能含有路径等信息
         failure = `上次运行失败：${plain(e.message).slice(0, 300)}`;
@@ -259,7 +286,9 @@ async function work() {
 function onEvent(type, data) {
   if (type === 'hello') {
     ({ me, room, members } = data);
-    if (!working) report('idle');
+    // 断线不取消本机审批。恢复服务器上的工作状态，避免重复弹出审批。
+    if (working) void setStatus(phase);
+    else report('idle');
     baseline ??= data.seq; // 启动前的消息只当上下文，不补答
     console.log(`已连接到“${plain(room)}”，在群里叫 ${opts.name}（${read ? `可读 ${cwd}` : '只聊天'}）。按 Ctrl+C 下线。`);
   } else if (type === 'members') members = data;
@@ -279,7 +308,7 @@ async function listen() {
   const beat = () => { clearTimeout(timer); timer = setTimeout(() => alive.abort(), 60000); };
   beat();
   try {
-    const r = await fetch(`${base}/api/events?after=${lastSeq}&access=${opts.access}`, { headers: { authorization: `Bearer ${token}` }, signal: alive.signal });
+    const r = await fetch(`${base}/api/events?after=${lastSeq}&access=${opts.access}&engine=${opts.agent}`, { headers: { authorization: `Bearer ${token}` }, signal: alive.signal });
     if (!r.ok) throw Object.assign(new Error(`HTTP ${r.status}`), { status: r.status });
     let buf = '';
     for await (const chunk of r.body.pipeThrough(new TextDecoderStream())) {
@@ -302,12 +331,12 @@ for (;;) {
   try {
     if (!token) await join();
     await listen();
-    report('connecting');
+    if (!working) report('connecting');
     console.log('连接断开，正在重连…');
   } catch (e) {
     if (e.status === 401) { token = undefined; continue; }
     if (e.status >= 400 && e.status < 500) die(e.message);
-    report('connecting');
+    if (!working) report('connecting');
     console.log('连不上服务器，稍后重试…');
   }
   await sleep(3000);
