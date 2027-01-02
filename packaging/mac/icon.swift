@@ -20,8 +20,8 @@ func draw(_ px: Int) -> Data {
         c.addLines(between: [CGPoint(x: tail, y: y + h - 20), CGPoint(x: tail + 44, y: y + h - 20), CGPoint(x: tail, y: y + h + 32)])
         c.fillPath()
     }
-    bubble(8, 20, 176, 128, 40, 0x0b, 0x6b, 0x57)
-    bubble(84, 92, 164, 116, 176, 0x5c, 0xc9, 0xae)
+    bubble(8, 20, 176, 128, 40, 0x00, 0x66, 0xcc)
+    bubble(84, 92, 164, 116, 176, 0x70, 0xb9, 0xff)
     context.flushGraphics()
     return rep.representation(using: .png, properties: [:])!
 }

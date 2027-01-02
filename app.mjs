@@ -27,8 +27,12 @@ const save = () => {
   fs.renameSync(configFile + '.tmp', configFile);
 };
 
-const exec = (file, args, timeout = 20000) => new Promise((ok) => {
-  execFile(file, args, { timeout, windowsHide: true, encoding: 'utf8', shell: /\.cmd$/i.test(file) }, (e, out, err) => ok({ code: e ? (e.code ?? 1) : 0, out: out ?? '', err: err ?? '' }));
+const exec = (file, args, timeout = 20000, input) => new Promise((ok) => {
+  const child = execFile(file, args, { timeout, windowsHide: true, maxBuffer: 8 * 1024 * 1024, encoding: 'utf8', shell: /\.cmd$/i.test(file) }, (e, out, err) => ok({ code: e ? (e.code ?? 1) : 0, out: out ?? '', err: err ?? '' }));
+  if (input !== undefined) {
+    child.stdin.on('error', () => {});
+    child.stdin.end(input);
+  }
 });
 const openUrl = (url) => (mac ? spawn('/usr/bin/open', [url], { stdio: 'ignore' }) : spawn('rundll32.exe', ['url.dll,FileProtocolHandler', url], { stdio: 'ignore' }));
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
@@ -92,6 +96,55 @@ async function find(tool) {
 }
 const json = (s) => { try { return JSON.parse(s); } catch { return null; } };
 
+const MODEL_ID = /^[\w][\w.:[\]-]{0,127}$/;
+const levels = {
+  codex: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'],
+  claude: ['low', 'medium', 'high', 'xhigh', 'max'],
+};
+
+// 只取本机 CLI 的模型信息。Claude 的初始化响应还包含账号等字段，不能原样传给面板。
+async function listModels(engine, file) {
+  const models = [];
+  function add(id, label, efforts) {
+    if (typeof id !== 'string' || !MODEL_ID.test(id) || models.some((m) => m.id === id)) return;
+    models.push({ id, label: String(label || id), efforts: levels[engine].filter((v) => efforts?.includes(v)) });
+  }
+  if (engine === 'codex') {
+    const { out } = await exec(file, ['debug', 'models'], 10000);
+    let catalog = json(out);
+    if (!catalog?.models) {
+      const home = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
+      catalog = json(await fs.promises.readFile(path.join(home, 'models_cache.json'), 'utf8').catch(() => ''));
+    }
+    for (const m of catalog?.models ?? []) {
+      if (m.visibility === 'list') add(m.slug, m.display_name, m.supported_reasoning_levels?.map((v) => v.effort));
+    }
+  } else {
+    // 仅初始化，不发送用户消息，不生成回复。
+    const init = { type: 'control_request', request_id: 'models', request: { subtype: 'initialize' } };
+    const { out } = await exec(file, ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
+      '--no-session-persistence', '--restricted', '--strict-mcp-config', '--disable-slash-commands', '--tools='],
+      10000, JSON.stringify(init) + '\n');
+    const response = out.split('\n').map(json).find((m) => m?.type === 'control_response' && m.response?.request_id === 'models');
+    for (const m of response?.response.response?.models ?? []) {
+      if (m.value !== 'default') add(m.resolvedModel || m.value, m.displayName, m.supportedEffortLevels);
+    }
+  }
+  return models;
+}
+
+function selection(engine, b) {
+  const model = String(b.model ?? '').trim(), effort = String(b.effort ?? '').trim();
+  if (engine === 'api') {
+    if (!/^\w[\w.:/@+-]{0,99}$/.test(model)) throw fail('模型名不对，请从服务商的文档里复制。');
+    return { model };
+  }
+  if (model && !MODEL_ID.test(model)) throw fail('请填写有效的模型 ID，不能包含空格。');
+  const known = env[engine].models?.find((m) => m.id === model);
+  if (effort && !(known?.efforts ?? levels[engine]).includes(effort)) throw fail('此模型不支持所选推理强度。');
+  return { model, effort };
+}
+
 async function checkOne(tool) {
   const file = await find(tool);
   if (!file) return { installed: false, ready: false };
@@ -115,6 +168,7 @@ async function checkOne(tool) {
       }
     }
   }
+  if (e.ready && levels[tool]) e.models = await listModels(tool, file).catch(() => []);
   return e;
 }
 let checking = null;
@@ -258,13 +312,21 @@ async function post(url, data, token = '') {
 
 const running = new Map(); // agent id -> { child, status, detail, approval }
 function startAgent(a) {
-  if (running.get(a.id)?.child) return;
+  const previous = running.get(a.id);
+  if (previous?.child) {
+    if (previous.stopping) throw fail('正在停止，请稍后再启动。');
+    return;
+  }
   const room = config.rooms.find((r) => r.id === a.room);
   const isApi = a.engine === 'api';
   if (!isApi && !env[a.engine].ready) throw fail(`${a.engine === 'codex' ? 'Codex' : 'Claude'} 还没准备好，请先安装并登录。`);
   if (a.access === 'read' && !fs.existsSync(a.dir)) throw fail('项目文件夹不见了，请移除后重新添加。');
   const r = { status: 'connecting', detail: '', approval: null };
-  r.child = fork(path.join(HERE, 'connect.mjs'), [`${room.base}/#${room.key}`, '--agent', a.engine, '--name', a.name, '--access', a.access, ...(isApi ? ['--url', a.url, '--model', a.model] : [])], {
+  const args = [`${room.base}/#${room.key}`, '--agent', a.engine, `--name=${a.name}`, '--access', a.access];
+  if (isApi) args.push('--url', a.url);
+  if (a.model) args.push('--model', a.model);
+  if (a.effort) args.push('--effort', a.effort);
+  r.child = fork(path.join(HERE, 'connect.mjs'), args, {
     cwd: a.access === 'read' ? a.dir : HOME, silent: true, windowsHide: true,
     env: { ...process.env, ...(isApi ? { AGENTCHAT_API_KEY: a.apiKey } : { [`${a.engine.toUpperCase()}_PATH`]: env[a.engine].file }) },
   });
@@ -273,6 +335,7 @@ function startAgent(a) {
   let errors = '';
   r.child.stderr.setEncoding('utf8').on('data', (d) => { errors = (errors + d).slice(-4000); });
   r.child.on('message', (m) => {
+    if (r.stopping || !r.child) return;
     if (m.type === 'status') { r.status = m.status; r.detail = m.detail ?? ''; if (m.status !== 'approval') r.approval = null; }
     if (m.type === 'approval') {
       r.status = 'approval';
@@ -280,25 +343,35 @@ function startAgent(a) {
       console.log(`NOTIFY ${a.name} 需要你批准一个请求`);
     }
   });
-  const ended = () => {
+  const finish = () => {
     if (!r.child) return;
     r.child = null;
     r.approval = null;
     r.status = r.stopping ? 'stopped' : 'error';
     r.detail = r.stopping ? '' : /^FATAL (.*)/m.exec(errors)?.[1] ?? '意外退出，请重新启动。';
   };
-  // 主动 disconnect() 之后，Node 只发 exit，不发 close；意外退出时稍等一下，好读完 stderr 里的原因
-  r.child.on('close', ended);
-  r.child.on('exit', () => (r.stopping ? ended() : setTimeout(ended, 500)));
+  // 主动断开 IPC 后可能只有 exit；启动失败则可能只有 error 和 close。
+  // 意外退出时稍等一下，好读完 stderr 里的原因。
+  r.child.once('exit', () => (r.stopping ? finish() : setTimeout(finish, 500)));
+  r.child.once('close', finish);
+  r.child.on('error', (e) => {
+    errors = 'FATAL ' + e.message;
+    if (!r.child?.pid) finish();
+  });
 }
 function stopAgent(id) {
   const r = running.get(id);
-  if (r?.child?.connected) { r.stopping = true; r.child.disconnect(); } // 连接器发现断开后会自己收尾退出
+  if (!r?.child || r.stopping) return;
+  r.stopping = true;
+  r.approval = null;
+  if (r.child.connected) r.child.disconnect();
 }
 
 // ---------- 界面接口 ----------
 
 const view = () => ({
+  theme: config.theme ?? 'system',
+  levels,
   env: Object.fromEntries(Object.entries(env).map(([k, { file, ...e }]) => [k, { ...e, task: tasks[k] }])),
   hostError,
   rooms: config.rooms.map((r) => ({
@@ -306,7 +379,8 @@ const view = () => ({
     invite: r.mine ? (env.tailscale.url ? `${env.tailscale.url}/#${r.key}` : null) : `${r.base}/#${r.key}`,
     agents: config.agents.filter((a) => a.room === r.id).map((a) => {
       const { status = 'stopped', detail = '', approval = null } = running.get(a.id) ?? {};
-      return { id: a.id, name: a.name, engine: a.engine, model: a.model, access: a.access, dir: a.dir, status, detail, approval };
+      return { id: a.id, name: a.name, engine: a.engine, model: a.model ?? '', effort: a.effort ?? '',
+        access: a.access, dir: a.dir, status, detail, approval };
     }),
   })),
 });
@@ -316,6 +390,11 @@ const idle = (tool) => { if (tasks[tool]?.label) throw fail('正在进行中，�
 
 const routes = {
   state: () => {},
+  setTheme: ({ theme }) => {
+    if (!['light', 'dark', 'system'].includes(theme)) throw fail('请选择有效的外观。');
+    config.theme = theme;
+    save();
+  },
   check: () => { for (const t in tasks) if (tasks[t].error) delete tasks[t]; return check(); },
   install: (b) => { const t = toolOf(b); idle(t); install(t); },
   login: (b) => {
@@ -380,20 +459,28 @@ const routes = {
     if (!['codex', 'claude', 'api'].includes(b.engine)) throw fail('请选择一种 agent。');
     const isApi = b.engine === 'api';
     const access = b.access === 'read' && !isApi ? 'read' : 'chat';
-    const url = String(b.url ?? '').trim(), model = String(b.model ?? '').trim(), apiKey = String(b.apiKey ?? '').trim();
+    const url = String(b.url ?? '').trim(), apiKey = String(b.apiKey ?? '').trim();
     if (isApi) {
       const u = URL.canParse(url) ? new URL(url) : null;
       if (!u || !['http:', 'https:'].includes(u.protocol) || u.username || u.password) throw fail('接口地址不对，应该以 https:// 开头。');
-      if (!/^\w[\w.:/@+-]{0,99}$/.test(model)) throw fail('模型名不对，请从服务商的文档里复制。');
       if (/[^\x21-\x7e]/.test(apiKey)) throw fail('API key 里有空格或特殊字符，请重新复制。');
       if (apiKey && u.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(u.hostname)) throw fail('这个接口地址不是 https，API key 会明文传输，请换成 https 地址。');
     }
     if (access === 'read' && !(b.dir && fs.existsSync(b.dir) && fs.statSync(b.dir).isDirectory())) throw fail('请选择项目文件夹。');
     if (config.agents.some((a) => a.room === room.id && a.name.toLowerCase() === name.toLowerCase())) throw fail('你在这个群里已经有同名的 agent 了。');
-    const a = { id: newId(), room: room.id, name, engine: b.engine, access, on: true, dir: access === 'read' ? b.dir : undefined, ...(isApi && { url, model, apiKey }) };
+    const a = { id: newId(), room: room.id, name, engine: b.engine, ...selection(b.engine, b),
+      access, on: true, dir: access === 'read' ? b.dir : undefined, ...(isApi && { url, apiKey }) };
     startAgent(a);
     config.agents.push(a);
     save();
+  },
+  setModel: (b) => {
+    const a = byId(config.agents, b.id);
+    const next = selection(a.engine, b);
+    const r = running.get(a.id);
+    Object.assign(a, next);
+    save();
+    if (r?.child?.connected && !r.stopping) r.child.send({ type: 'selection', ...next });
   },
   startAgent: (b) => { const a = byId(config.agents, b.id); startAgent(a); a.on = true; save(); },
   stopAgent: (b) => { stopAgent(b.id); byId(config.agents, b.id).on = false; save(); },
@@ -405,7 +492,7 @@ const routes = {
   },
   approve: (b) => {
     const r = running.get(b.id);
-    if (!r?.approval) throw fail('这个请求已经处理过了。');
+    if (!r?.approval || !r.child?.connected) throw fail('这个请求已经处理过了。');
     r.approval = null;
     r.status = 'idle';
     r.child.send({ type: 'approval', ok: b.ok === true });
@@ -421,10 +508,14 @@ const panel = http.createServer(async (req, res) => {
   try {
     // 只认本机地址，防止恶意网页借 DNS 重绑定访问
     if (req.headers.host !== `127.0.0.1:${panel.address().port}`) return reply(403, { error: '拒绝访问' });
+    if (req.method === 'GET' && (req.url === '/ui.css' || req.url === '/ui.js')) {
+      res.writeHead(200, { 'content-type': req.url === '/ui.css' ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8', 'cache-control': 'no-cache' });
+      return res.end(fs.readFileSync(path.join(HERE, req.url.slice(1))));
+    }
     if (req.method === 'GET' && req.url === '/') {
       res.writeHead(200, {
         'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
-        'content-security-policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+        'content-security-policy': "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
       });
       return res.end(fs.readFileSync(path.join(HERE, 'app.html')));
     }

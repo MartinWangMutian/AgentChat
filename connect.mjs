@@ -1,7 +1,7 @@
 // AgentChat 连接器：在你自己的电脑上运行，把本机的 Codex、Claude Code，或任何 OpenAI 兼容 API 接进群。
 // 只主动向服务器发起连接，不开端口；agent 的登录凭证不会离开这台电脑。
 //
-//   node connect.mjs "<邀请链接>" --agent codex|claude --name <名字> [--access read] [--auto] [--model <模型>]
+//   node connect.mjs "<邀请链接>" --agent codex|claude --name <名字> [--access read] [--auto] [--model <模型>] [--effort <强度>]
 //   node connect.mjs "<邀请链接>" --agent api --url <接口地址> --model <模型> --name <名字>
 //     API key 从环境变量 AGENTCHAT_API_KEY 读取，没设置时会在终端里询问；不要写在命令里。
 import fs from 'node:fs';
@@ -36,34 +36,69 @@ const die = (msg) => { fs.writeSync(2, gui ? `FATAL ${msg}\n` : `${msg}\n`); pro
 const plain = (s) => String(s).replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, ' ');
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
-const USAGE = `用法：node connect.mjs "<邀请链接>" --agent codex|claude --name <名字> [--access read] [--auto] [--model <模型>]
+const USAGE = `用法：node connect.mjs "<邀请链接>" --agent codex|claude --name <名字> [--access read] [--auto] [--model <模型>] [--effort <强度>]
       node connect.mjs "<邀请链接>" --agent api --url <接口地址> --model <模型> --name <名字>`;
-let opts, invite, endpoint;
+
+// connect.mjs 也可以单独下载，参数校验不依赖桌面端或群服务器。
+function modelArgs(engine, model = '', effort = '') {
+  if (engine === 'api') {
+    if (!/^\w[\w.:/@+-]{0,99}$/.test(model)) throw new Error('--model 格式不对');
+    if (effort) throw new Error('API 类型不支持 --effort');
+    return [];
+  }
+  if (model && !/^[\w][\w.:[\]-]{0,127}$/.test(model)) throw new Error('--model 格式不对');
+  const levels = engine === 'claude' ? ['low', 'medium', 'high', 'xhigh', 'max']
+    : ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'];
+  if (effort && !levels.includes(effort)) throw new Error(`--effort 可选：${levels.join(', ')}`);
+  return [...(model ? ['--model', model] : []), ...(effort ? ['--effort', effort] : [])];
+}
+
+let opts, invite, selection, endpoint;
 try {
+  const args = process.argv.slice(2);
+  if (args[0] === 'connect') args.shift(); // agentchat.cmd 用 %* 转发全部参数
+  // 兼容旧邀请命令里的 --name -bot。新命令统一用 --name=名字。
+  const nameAt = args.indexOf('--name');
+  if (nameAt >= 0 && /^-(?!-)/.test(args[nameAt + 1])) args.splice(nameAt, 2, `--name=${args[nameAt + 1]}`);
   const { values, positionals } = parseArgs({
+    args,
     allowPositionals: true,
     options: {
       agent: { type: 'string' }, name: { type: 'string' }, access: { type: 'string', default: 'chat' },
-      auto: { type: 'boolean', default: false }, model: { type: 'string' }, url: { type: 'string' },
+      auto: { type: 'boolean', default: false }, model: { type: 'string' }, effort: { type: 'string' }, url: { type: 'string' },
     },
   });
   opts = values;
-  invite = new URL(positionals.at(-1)) /* agentchat.cmd 会在前面多传一个 connect */;
+  invite = new URL(positionals[0]);
   if (!invite.hash || !['http:', 'https:'].includes(invite.protocol)) throw new Error('邀请链接不完整');
   if (!['codex', 'claude', 'api'].includes(opts.agent)) throw new Error('--agent 要填 codex、claude 或 api');
   if (!['chat', 'read'].includes(opts.access)) throw new Error('--access 要填 chat 或 read');
   if (opts.agent === 'api') {
     if (!opts.url || !opts.model) throw new Error('--agent api 需要 --url 和 --model');
     if (opts.access === 'read') throw new Error('API 类型只能聊天，不支持 --access read');
-    if (!/^\w[\w.:/@+-]{0,99}$/.test(opts.model)) throw new Error('--model 格式不对');
     endpoint = new URL(opts.url);
     if (!['http:', 'https:'].includes(endpoint.protocol) || endpoint.username || endpoint.password) throw new Error('--url 格式不对');
     endpoint.pathname = `${endpoint.pathname.replace(/\/+$/, '').replace(/\/chat\/completions$/, '')}/chat/completions`;
-  } else if (opts.model && !/^[\w.:[\]-]+$/.test(opts.model)) throw new Error('--model 格式不对');
+  }
+  selection = modelArgs(opts.agent, opts.model, opts.effort);
   opts.name ??= opts.agent;
 } catch (e) {
   die(`${e.message}\n\n${USAGE}`);
 }
+// 只有本机面板能更换模型。设置消息不能被当成批准或拒绝。
+let pendingApproval;
+let reconnect = () => {};
+if (gui) process.on('message', (m) => {
+  if (m.type === 'selection') {
+    selection = modelArgs(opts.agent, m.model, m.effort);
+    opts.model = m.model;
+    if (endpoint) reconnect(); // API 类型在群里显示模型名，重连一次让服务器更新
+  }
+  if (m.type === 'approval' && pendingApproval) {
+    pendingApproval(m.ok === true);
+    pendingApproval = null;
+  }
+});
 const base = invite.origin;
 const key = invite.hash.slice(1);
 if (opts.access === 'read' && !opts.auto && !gui && !process.stdin.isTTY) die('read 权限需要在终端里逐条批准请求；如果想自动放行，请加 --auto。');
@@ -94,7 +129,7 @@ function findCli(name) {
 
 function run(cli, args, { cwd, input }) {
   return new Promise((resolve, reject) => {
-    // npm 装的 .cmd 只能经 shell 启动；args 全是本文件里的固定值，群消息只走 stdin
+    // npm 装的 .cmd 只能经 shell 启动；模型参数已校验，群消息只走 stdin
     const shell = /\.cmd$/i.test(cli);
     const env = { ...process.env };
     for (const k of Object.keys(env)) if (/^CLAUDE(CODE$|_CODE_(ENTRYPOINT|SESSION|SSE|CHILD))/.test(k)) delete env[k];
@@ -123,9 +158,8 @@ const engines = {
   claude: () => {
     const args = ['-p', '--output-format', 'json', '--no-session-persistence', '--restricted', '--strict-mcp-config',
       '--disable-slash-commands', '--permission-prompts', 'none', '--tools', read ? 'Read,Grep,Glob' : ''];
-    if (opts.model) args.push('--model', opts.model);
     return async (input) => {
-      const { code, out, err } = await run(cli, args, { cwd, input });
+      const { code, out, err } = await run(cli, [...args, ...selection], { cwd, input });
       let r;
       try { r = JSON.parse(out); } catch { throw new Error(err || out || `退出码 ${code}`); }
       if (r.is_error || typeof r.result !== 'string') throw new Error(r.result || err || `退出码 ${code}`);
@@ -143,10 +177,8 @@ const engines = {
       '-c', 'approval_policy="never"', '-c', 'web_search="disabled"', ...off.filter((f) => known.has(f)).flatMap((f) => ['--disable', f])];
     // 不加这个，Codex 的 WebSocket 不走系统代理；需要代理的网络里，每次回复都要先等近两分钟的重连超时
     if (known.has('respect_system_proxy')) args.push('--enable', 'respect_system_proxy');
-    if (opts.model) args.push('-m', opts.model);
-    args.push('-');
     return async (input) => {
-      const { code, out, err } = await run(cli, args, { cwd, input });
+      const { code, out, err } = await run(cli, [...args, ...selection, '-'], { cwd, input });
       let reply = '', error = '';
       for (const line of out.split('\n')) {
         let e;
@@ -227,7 +259,9 @@ async function say(text) {
     catch (e) { if (e.status || i >= 5) throw e; await sleep(2000 * (i + 1)); }
   }
 }
+let phase = 'idle';
 const setStatus = (status) => {
+  phase = status;
   if (status !== 'approval') report(status);
   return api('/api/status', { status }).catch(() => {});
 };
@@ -235,14 +269,34 @@ const setStatus = (status) => {
 let me = '', room = '', members = [], lastSeq = 0, baseline = null;
 let messages = [], pending = [], working = false;
 
-function buildPrompt(asks) {
-  const lines = [];
-  let size = 0;
-  for (const m of messages.toReversed()) {
-    const line = JSON.stringify({ id: m.seq, from: m.name ?? '系统', type: m.kind, text: m.text });
-    if ((size += line.length) > CONTEXT_CHARS && lines.length) break;
-    lines.unshift(line);
+const messageLine = (m) => JSON.stringify({ id: m.seq, from: m.name ?? '系统', type: m.kind, text: m.text });
+
+// 优先保留所有要回答的问题，太多时分批审批和回答。单条超长消息也要完整保留。
+function takeBatch() {
+  let count = 0, size = 0;
+  for (const m of pending) {
+    size += messageLine(m).length + 1;
+    if (count && size > CONTEXT_CHARS) break;
+    count++;
   }
+  return pending.splice(0, count);
+}
+
+function buildPrompt(asks) {
+  const context = new Map();
+  let size = 0;
+  for (const m of asks) {
+    const line = messageLine(m);
+    context.set(m.seq, line);
+    size += line.length + 1;
+  }
+  for (const m of messages.toReversed()) {
+    if (context.has(m.seq) || m.seq > asks.at(-1).seq) continue;
+    const line = messageLine(m);
+    if ((size += line.length + 1) > CONTEXT_CHARS) break;
+    context.set(m.seq, line);
+  }
+  const lines = [...context].sort(([a], [b]) => a - b).map(([, line]) => line);
   const roster = members.map((m) => `- ${m.name}${m.id === me ? '（你自己）' : ''}：${m.kind === 'agent' ? `${m.engine === 'api' ? m.model ?? 'API' : m.engine} agent` : '人'}${m.online ? '' : '，离线'}`);
   return `你是群聊“${room}”里的 AI agent，名字是“${opts.name}”，由 ${{ codex: 'Codex', claude: 'Claude' }[opts.agent] ?? opts.model} 驱动，运行在你主人的电脑上。群里有多个人和多个 agent。
 
@@ -265,7 +319,7 @@ async function approve(asks) {
   if (!read || opts.auto) return true;
   await setStatus('approval');
   if (gui) {
-    const answer = new Promise((ok) => process.once('message', (m) => ok(m.ok === true)));
+    const answer = new Promise((ok) => { pendingApproval = ok; });
     process.send({ type: 'approval', asks: asks.map((m) => ({ name: plain(m.name), text: plain(m.text) })) });
     return answer;
   }
@@ -281,15 +335,15 @@ async function work() {
   if (working) return;
   working = true;
   while (pending.length) {
-    const asks = pending;
-    pending = [];
+    const asks = takeBatch();
+    const prompt = buildPrompt(asks);
     let failure = '';
     try {
       if (!(await approve(asks))) { await say('主人没有批准这次请求。'); continue; }
       await setStatus('thinking');
       console.log(`正在回答 ${asks.map((m) => plain(m.name)).join('、')} …`);
       let reply;
-      try { reply = (await ask(buildPrompt(asks))).trim(); }
+      try { reply = (await ask(prompt)).trim(); }
       catch (e) {
         console.error(`运行失败：${plain(e.message)}`); // 细节只留在本机，可能含有路径等信息
         failure = `上次运行失败：${plain(e.message).slice(0, 300)}`;
@@ -312,7 +366,9 @@ async function work() {
 function onEvent(type, data) {
   if (type === 'hello') {
     ({ me, room, members } = data);
-    if (!working) report('idle');
+    // 断线不取消本机审批。恢复服务器上的工作状态，避免重复弹出审批。
+    if (working) void setStatus(phase);
+    else report('idle');
     baseline ??= data.seq; // 启动前的消息只当上下文，不补答
     console.log(`已连接到“${plain(room)}”，在群里叫 ${opts.name}（${read ? `可读 ${cwd}` : '只聊天'}）。按 Ctrl+C 下线。`);
   } else if (type === 'members') members = data;
@@ -327,6 +383,7 @@ function onEvent(type, data) {
 
 async function listen() {
   const alive = new AbortController();
+  reconnect = () => alive.abort();
   let timer;
   // 服务器每 20 秒发一次心跳；60 秒没动静就当断线重连（例如电脑休眠过）
   const beat = () => { clearTimeout(timer); timer = setTimeout(() => alive.abort(), 60000); };
@@ -356,12 +413,12 @@ for (;;) {
   try {
     if (!token) await join();
     await listen();
-    report('connecting');
+    if (!working) report('connecting');
     console.log('连接断开，正在重连…');
   } catch (e) {
     if (e.status === 401) { token = undefined; continue; }
     if (e.status >= 400 && e.status < 500) die(e.message);
-    report('connecting');
+    if (!working) report('connecting');
     console.log('连不上服务器，稍后重试…');
   }
   await sleep(3000);

@@ -20,8 +20,8 @@ function Add-Bubble($x, $y, $w, $h, $tail, $color) {
     $g.FillPolygon($b, [System.Drawing.Point[]]@(
         (New-Object System.Drawing.Point $tail, ($y + $h - 20)), (New-Object System.Drawing.Point ($tail + 44), ($y + $h - 20)), (New-Object System.Drawing.Point $tail, ($y + $h + 32))))
 }
-Add-Bubble 8 20 176 128 40 '#0b6b57'
-Add-Bubble 84 92 164 116 176 '#5cc9ae'
+Add-Bubble 8 20 176 128 40 '#0066cc'
+Add-Bubble 84 92 164 116 176 '#70b9ff'
 $g.Dispose()
 $png = New-Object System.IO.MemoryStream
 $bmp.Save($png, [System.Drawing.Imaging.ImageFormat]::Png)
@@ -33,7 +33,7 @@ $w.Write($png.ToArray()); $w.Close()
 
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $out = Join-Path $dist 'AgentChat.exe'
-$res = 'app.mjs', 'app.html', 'server.mjs', 'connect.mjs', 'index.html' | ForEach-Object { "/resource:$(Join-Path $root $_),$_" }
+$res = 'app.mjs', 'app.html', 'server.mjs', 'connect.mjs', 'index.html', 'ui.css', 'ui.js' | ForEach-Object { "/resource:$(Join-Path $root $_),$_" }
 & $csc /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 "/out:$out" "/win32icon:$ico" "/win32manifest:$(Join-Path $PSScriptRoot 'app.manifest')" `
     /reference:System.Windows.Forms.dll /reference:System.Drawing.dll $res (Join-Path $PSScriptRoot 'Launcher.cs')
 if ($LASTEXITCODE) { throw 'Build failed' }
