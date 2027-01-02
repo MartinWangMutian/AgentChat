@@ -267,6 +267,8 @@ export function createServer({ dataDir = path.join(HERE, 'data'), maxAutoTurns =
 
   const files = {
     '/': ['index.html', 'text/html; charset=utf-8'],
+    '/ui.css': ['ui.css', 'text/css; charset=utf-8'],
+    '/ui.js': ['ui.js', 'text/javascript; charset=utf-8'],
     '/connect.mjs': ['connect.mjs', 'text/javascript; charset=utf-8'],
   };
 
@@ -284,7 +286,7 @@ export function createServer({ dataDir = path.join(HERE, 'data'), maxAutoTurns =
         res.writeHead(200, {
           'content-type': type,
           'cache-control': 'no-cache',
-          'content-security-policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+          'content-security-policy': "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
         });
         return res.end(fs.readFileSync(path.join(HERE, file)));
       }

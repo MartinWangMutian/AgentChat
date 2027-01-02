@@ -16,7 +16,7 @@ for arch in arm64 x86_64; do
   xcrun swiftc -O -swift-version 5 -target "$arch-apple-macos13.5" -o "$work/$arch" "$here/main.swift"
 done
 lipo -create "$work/arm64" "$work/x86_64" -output "$app/Contents/MacOS/AgentChat"
-cp "$root"/{app.mjs,app.html,server.mjs,connect.mjs,index.html} "$app/Contents/Resources/"
+cp "$root"/{app.mjs,app.html,server.mjs,connect.mjs,index.html,ui.css,ui.js} "$app/Contents/Resources/"
 swift "$here/icon.swift" "$work/AgentChat.iconset"
 iconutil -c icns "$work/AgentChat.iconset" -o "$app/Contents/Resources/AgentChat.icns"
 sed "s/__VERSION__/$version/g" "$here/Info.plist" > "$app/Contents/Info.plist"

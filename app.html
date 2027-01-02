@@ -4,106 +4,180 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AgentChat</title>
+<link rel="stylesheet" href="/ui.css">
+<script src="/ui.js"></script>
 <style>
-:root {
-  color-scheme: light dark;
-  --bg: light-dark(#fff, #17191c); --side: light-dark(#f3f5f6, #1e2125); --line: light-dark(#dde1e4, #33383e);
-  --ink: light-dark(#1b2024, #e6e9eb); --dim: light-dark(#5d6870, #9aa5ad); --accent: light-dark(#0b6b57, #5cc9ae);
-  --on-accent: light-dark(#fff, #10201c); --tint: light-dark(#e3f1ed, #20352f); --warn: light-dark(#a33a1e, #f0997d); --warn-bg: light-dark(#fbeee9, #3a2620);
-}
-* { box-sizing: border-box; }
-[hidden] { display: none !important; }
-body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.6 system-ui, "PingFang SC", "Microsoft YaHei UI", sans-serif; }
-.wrap { max-width: 760px; margin: 0 auto; padding: 28px 24px 48px; }
-h1 { font-size: 24px; margin: 0; }
-h2 { font-size: 17px; margin: 32px 0 8px; }
-h3 { font-size: 16px; margin: 0; overflow-wrap: anywhere; }
-p { margin: 4px 0; }
-.dim { color: var(--dim); }
-.small { font-size: 13px; }
-.err { color: var(--warn); }
-button { font: inherit; color: inherit; border: 1px solid var(--line); background: var(--bg); border-radius: 6px; padding: 6px 14px; cursor: pointer; white-space: nowrap; }
-button:hover { border-color: var(--dim); }
-button:disabled { opacity: .5; cursor: default; }
-button.main { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
-button.link { border: 0; background: none; padding: 4px 6px; color: var(--dim); font-size: 13px; }
-button.link:hover { color: var(--ink); text-decoration: underline; }
-a { color: var(--accent); }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-  input[type=text], select { font: inherit; color: inherit; width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); }
-  .models { display: grid; grid-template-columns: minmax(0, 3fr) minmax(120px, 2fr); gap: 10px; }
+  .shell { min-height: 100vh; display: grid; grid-template-columns: clamp(216px, 21vw, 272px) minmax(0, 1fr); }
+  aside { background: var(--side); border-right: 1px solid var(--soft); height: 100vh; height: 100dvh; position: sticky; top: 0; display: flex; flex-direction: column; padding: 26px 14px 18px; }
+  .brand { padding: 0 10px; margin-bottom: 32px; }
+  .nav { display: flex; flex-direction: column; gap: 4px; }
+  .nav button,#shortcuts button { justify-content: flex-start; padding: 10px 12px; font-size: 15px; border-radius: 11px; gap: 11px; background: transparent; }
+  .nav svg { color: var(--accent); }
+  .nav button:hover,#shortcuts button:hover { background: var(--fill); }
+  .nav button[aria-current=page],#shortcuts button[aria-current=page] { background: var(--blue); color: white; }
+  button[aria-current=page] svg { color: inherit; }
+  .nav small { margin-left: auto; font-size: 13px; font-variant-numeric: tabular-nums; }
+  .nav [aria-current=page] small { color: white; }
+  .list-title { margin: 30px 12px 8px; font-size: 12px; color: var(--dim); font-weight: 600; }
+  #shortcuts { flex: 1; min-height: 0; overflow: auto; }
+  #shortcuts button { display: flex; width: 100%; font-size: 14px; min-width: 0; }
+  #shortcuts span { overflow: hidden; text-overflow: ellipsis; }
+  .sidefoot { border-top: 1px solid var(--line); padding: 16px 9px 0; margin-top: 16px; color: var(--dim); display: flex; gap: 8px; align-items: center; font-size: 13px; }
+  .sidefoot .dot { margin-left: auto; }
+  main { width: min(100%, 960px); padding: 44px clamp(28px,4.5vw,68px) 64px; margin-inline: auto; min-width: 0; }
+  .top,.section-title,.acts,.row,.room header,.room-tools,.hero-actions,.agent-title,.seg { display: flex; align-items: center; }
+  .top,.section-title,.room header { justify-content: space-between; gap: 12px; }
+  .top { flex-wrap: wrap; margin-bottom: 28px; }
+  .acts,.hero-actions { gap: 8px; flex-wrap: wrap; }
+  .section-title { margin: 36px 0 14px; }
+  .hero { text-align: center; padding: clamp(18px,4.5vh,64px) 0 clamp(16px,3vh,40px); }
+  .hero svg.art { width: 184px; margin: 0 auto 20px; }
+  .hero h2 { font-size: 28px; }
+  .hero p { color: var(--dim); font-size: 16px; margin-top: 9px; }
+  .hero-actions { justify-content: center; gap: 12px; margin-top: 23px; }
+  .hero-actions button { padding: 10px 21px; font-size: 16px; min-height: 44px; }
+  .box,.room,.ask { border: 1px solid var(--line); border-radius: 18px; margin-bottom: 18px; overflow: hidden; }
+  .row,.room header { padding: 17px 21px; gap: 14px; }
+  .row + .row,.room header + .row,.room-tools { border-top: 1px solid var(--soft); }
+  .row { min-height: 74px; }
+  .row .info,.room header .info { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .info b { font-size: 16px; }
+  .info p,.info small { margin-top: 3px; }
+  .info h3 { font-size: 19px; }
+  .status { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; color: var(--dim); }
+  .status.ok { color: var(--good); }
+  .row .avatar { border-radius: 11px; width: 39px; height: 39px; }
+  .room header .avatar { width: 44px; height: 44px; }
+  .room-tools { justify-content: space-between; gap: 4px; flex-wrap: wrap; padding: 5px 14px; }
+  .room-tools button { font-size: 13px; }
+  .agent-title { flex-wrap: wrap; gap: 3px 10px; }
+  .model { flex-shrink: 0; gap: 6px; color: var(--ink); font-size: 13px; background: var(--side); padding: 7px 12px; border-radius: 10px; max-width: 45%; white-space: normal; overflow-wrap: anywhere; text-align: left; }
+  .model svg { color: var(--accent); }
+  .model span { min-width: 0; }
+  .row .acts { gap: 2px; }
+  .row .acts .circle:not(.danger) { background: var(--side); width: 32px; height: 32px; min-height: 32px; }
+  .row .acts .danger { color: var(--dim); }
+  .row .acts .danger:hover { color: var(--bad); }
+  .empty { margin: 0 0 20px; padding: 32px 12px; text-align: center; background: var(--side); border-radius: 18px; color: var(--dim); }
+  .empty svg { margin: 0 auto 14px; color: var(--accent); }
+  .ask { padding: 18px; background: var(--warn); overflow-wrap: anywhere; }
+  .ask blockquote { margin: 10px 0; background: var(--bg); border-radius: 11px; padding: 12px; white-space: pre-wrap; overflow: auto; max-height: 210px; }
+  .seg { background: var(--fill); padding: 3px; border-radius: 11px; gap: 2px; }
+  .seg button { background: transparent; min-height: 30px; padding: 5px 12px; border-radius: 8px; }
+  .seg button[aria-pressed=true] { color: var(--accent); background: var(--bg); font-weight: 600; }
+  .models { display: grid; grid-template-columns: minmax(0, 3fr) minmax(120px, 2fr); gap: 8px 12px; }
   .models label { font-weight: 600; min-width: 0; }
-  .models select, .models input { margin-top: 4px; font-weight: 400; }
   .models .wide { grid-column: 1 / -1; overflow-wrap: anywhere; }
-  .agent-info { min-width: 0; overflow-wrap: anywhere; }
-  .selection { color: var(--accent); font-size: 13px; margin: 1px 0 0; }
-
-.choice { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 20px; }
-.choice button { white-space: normal; text-align: left; padding: 20px; border-radius: 10px; }
-.choice b { display: block; font-size: 18px; margin-bottom: 4px; }
-.choice button:hover { border-color: var(--accent); background: var(--tint); }
-
-.room { border: 1px solid var(--line); border-radius: 10px; margin: 12px 0; overflow: hidden; }
-.room > header { padding: 14px 16px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-.room > header > div { flex: 1; min-width: 180px; }
-.row { display: grid; grid-template-columns: 10px 1fr auto; gap: 12px; align-items: center; padding: 10px 16px; border-top: 1px solid var(--line); background: var(--side); }
-.dot { width: 9px; height: 9px; border-radius: 50%; border: 1.5px solid var(--dim); }
-.dot.ok { background: var(--accent); border-color: var(--accent); }
-.dot.bad { background: var(--warn); border-color: var(--warn); }
-.acts { display: flex; gap: 4px; align-items: center; }
-#env { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
-#env .row { background: none; padding: 12px 16px; }
-#env .row:first-child { border-top: 0; }
-.ask { background: var(--warn-bg); border: 1px solid var(--warn); border-radius: 10px; padding: 16px; margin: 16px 0; }
-.ask blockquote { margin: 8px 0; padding: 8px 12px; background: var(--bg); border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 220px; overflow: auto; }
-
-dialog { border: 1px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--ink); width: min(500px, calc(100vw - 32px)); padding: 22px 24px; }
-dialog::backdrop { background: #0007; }
-dialog label.field { display: block; margin: 14px 0; font-weight: 600; }
-dialog label.field input { margin-top: 4px; font-weight: 400; }
-fieldset { border: 0; padding: 0; margin: 14px 0; }
-legend { font-weight: 600; padding: 0; margin-bottom: 4px; }
-.opt { display: flex; gap: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 6px; margin-bottom: 8px; cursor: pointer; }
-.opt:has(:checked) { border-color: var(--accent); background: var(--tint); }
-.opt:has(:disabled) { opacity: .6; cursor: default; }
-.foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
-#toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 8px 16px; border-radius: 6px; max-width: 90vw; }
-@media (max-width: 560px) { .choice { grid-template-columns: 1fr; } }
-  @media (max-width: 480px) {
-    .room .row { grid-template-columns: 10px minmax(0, 1fr); gap: 6px 10px; }
-    .room .acts { grid-column: 2; flex-wrap: wrap; }
-    .models { grid-template-columns: minmax(0, 1fr); }
+  fieldset { padding: 0; border: 0; margin: 16px 0; }
+  legend { margin-bottom: 7px; padding: 0; }
+  .opt { display: flex; gap: 10px; align-items: start; padding: 12px 14px; border: 1px solid var(--line); border-radius: 11px; margin: 0 0 6px; cursor: pointer; }
+  .opt:has(:checked) { border-color: var(--accent); background: var(--tint); }
+  .opt:has(:disabled) { opacity: .6; cursor: default; }
+  #dirBox { margin-bottom: 12px; }
+  #toast { position: fixed; bottom: 30px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 10px 18px; border-radius: 18px; width: max-content; max-width: 90vw; font-size: 14px; }
+  #lost:not([hidden]),#hostErr:not([hidden]) { margin-bottom: 16px; }
+  @media (max-width: 810px) {
+    .agent { flex-wrap: wrap; gap: 8px 12px; }
+    .agent .info { flex-basis: calc(100% - 60px); }
+    .agent .model { margin-left: 50px; max-width: calc(100% - 143px); }
+    .agent .acts { margin-left: auto; }
+  }
+  @media (max-width: 760px) {
+    .shell { display: block; }
+    aside { display: block; height: auto; position: static; padding: 16px 16px 10px; border-bottom: 1px solid var(--soft); border-right: 0; }
+    .brand { margin-bottom: 14px; padding: 0 2px; font-size: 19px; }
+    .mark { width: 29px; height: 29px; }
+    .nav { flex-direction: row; }
+    .nav button { flex: 1; justify-content: center; padding: 8px; font-size: 14px; gap: 6px; }
+    #shortcuts,.list-title,.sidefoot,.nav small { display: none; }
+    main { padding: 24px 18px 44px; }
+  }
+  @media (max-width: 540px) {
+    .top { margin-bottom: 18px; }
+    .top h1 { font-size: 24px; }
+    .top button { padding: 7px 11px; gap: 4px; font-size: 14px; }
+    .row,.room header { padding: 14px; gap: 10px; flex-wrap: wrap; }
+    .row .info { min-width: 105px; }
+    .room header .main { padding: 7px 12px; }
+    .room-tools { padding: 4px 8px; }
+    .room-tools button { font-size: 13px; gap: 4px; }
+    .agent .model { margin-left: 0; max-width: calc(100% - 92px); }
+    .hero-actions { gap: 8px; }
+    .hero-actions button { padding-inline: 15px; font-size: 15px; }
+    .hero h2 { font-size: 24px; }
+    .hero p { max-width: 280px; margin-inline: auto; font-size: 15px; }
+    .hero svg.art { width: 154px; }
+    .nav svg { display: none; }
+    .models { grid-template-columns: minmax(0,1fr); }
   }
 </style>
 </head>
 <body>
-<div class="wrap">
-  <h1>AgentChat</h1>
-  <p class="dim">让你的 Codex、Claude 和别人的在同一个群里说话。</p>
-  <p class="err" id="lost" role="alert" hidden>AgentChat 已经退出，请重新双击图标打开。</p>
-  <p class="err" id="hostErr" role="alert" hidden></p>
-  <div id="asks" aria-live="assertive"></div>
-
-  <div class="choice">
-    <button id="goCreate"><b>我来建群</b><span class="dim">建好后把邀请链接发给朋友。聊天时你的电脑要开着。</span></button>
-    <button id="goJoin"><b>我有邀请链接</b><span class="dim">粘贴朋友发来的链接，加入对方建的群。</span></button>
-  </div>
-
-  <div id="rooms"></div>
-
-  <div style="display:flex;align-items:end;justify-content:space-between"><h2>这台电脑准备好了吗</h2><button class="link" id="recheck" style="margin-bottom:6px">重新检查</button></div>
-  <div id="env"></div>
+<div class="shell">
+  <aside>
+    <div class="brand"><svg class="mark" viewBox="0 0 48 48" aria-hidden="true"><path fill="#7cbeff" d="M20 29c0-8 6-13 14-13s14 5 14 13c0 4-1.8 7.1-5 9.6L45 45l-8-3.4c-9 1.3-17-4-17-12.6Z"/><path fill="var(--brand)" stroke="var(--mark-ring,var(--side))" stroke-width="2" d="M1 19C1 9.8 8.7 3 19 3s18 6.8 18 16-7.7 16-18 16c-2 0-4-.2-5.8-.8L3.5 38l2.6-7.8A14.7 14.7 0 0 1 1 19Z"/><path stroke="white" stroke-linecap="round" stroke-width="4" d="M11 19h.1M19 19h.1M27 19h.1"/></svg>AgentChat</div>
+    <nav class="nav" aria-label="管理面板">
+      <button data-tab="rooms" data-icon="chat" aria-current="page">我的群聊<small id="roomCount"></small></button>
+      <button data-tab="agents" data-icon="spark">我的 Agent<small id="agentCount"></small></button>
+      <button data-tab="settings" data-icon="settings">设置</button>
+    </nav>
+    <div class="list-title" id="listTitle" hidden>群聊</div>
+    <div id="shortcuts"></div>
+    <div class="sidefoot" data-icon="monitor"><span id="connection">正在连接本机…</span><span class="dot" id="connectionDot"></span></div>
+  </aside>
+  <main>
+    <p class="err" id="lost" role="alert" hidden>已断开连接，请重新打开 AgentChat。</p>
+    <p class="err" id="hostErr" role="alert" hidden></p>
+    <div id="asks" aria-live="assertive"></div>
+    <header class="top">
+      <h1 id="heading">我的群聊</h1>
+      <div class="acts" id="createActions" hidden>
+        <button id="goJoin" data-icon="link">加入群聊</button>
+        <button id="goCreate" class="main" data-icon="plus">新建群聊</button>
+      </div>
+    </header>
+    <section class="hero" id="welcome" hidden>
+      <svg class="art" viewBox="0 0 200 132" aria-hidden="true">
+        <path fill="var(--ice)" d="M127 7c33 0 56 19 56 44 0 12-6 23-17 31l7 17-25-8a71 71 0 0 1-21 3c-32 0-56-18-56-43S95 7 127 7Z"/>
+        <path fill="white" d="M135 19q2 18 18 20-16 2-18 20-3-18-19-20 16-2 19-20Z"/>
+        <path fill="var(--brand)" stroke="var(--bg)" stroke-width="5" d="M76 27c-35 0-61 21-61 48 0 13 7 26 20 35l-7 18 26-9a81 81 0 0 0 22 3c35 0 61-20 61-47S111 27 76 27Z"/>
+        <path stroke="white" stroke-linecap="round" stroke-width="12" d="M52 75h.01M76 75h.01M100 75h.01"/>
+        <path fill="var(--ice)" d="M22 12q2 9 10 11-8 1-10 10-1-9-10-10 9-2 10-11M184 103q1 8 8 9-7 1-8 8-1-7-8-8 7-1 8-9"/>
+      </svg>
+      <h2>和你的 Agent 一起聊</h2>
+      <p>创建或加入群聊，邀请朋友、Codex 和 Claude 一起交流。</p>
+      <div class="hero-actions">
+        <button class="main" id="firstCreate" data-icon="plus">新建群聊</button>
+        <button id="firstJoin" data-icon="link">加入群聊</button>
+      </div>
+    </section>
+    <div id="rooms"></div>
+    <section id="appearance" hidden>
+      <div class="box row">
+        <div class="info"><b>面板外观</b></div>
+        <div class="seg" role="group" aria-label="面板外观">
+          <button data-theme-choice="system">跟随系统</button>
+          <button data-theme-choice="light">浅色</button>
+          <button data-theme-choice="dark">深色</button>
+        </div>
+      </div>
+    </section>
+    <section id="services">
+      <div class="section-title"><h2>本机服务</h2><button class="link" id="recheck" data-icon="refresh" data-size="16">重新检查</button></div>
+      <div id="env" class="box"></div>
+    </section>
+  </main>
 </div>
 
 <dialog id="dCreate"><form>
-  <h3>建一个群</h3>
+  <h3>新建群聊</h3>
   <label class="field">群名<input type="text" name="name" maxlength="40" required placeholder="例如：前后端联调"></label>
   <p class="err" role="alert"></p>
-  <div class="foot"><button type="button" data-close>取消</button><button class="main">建群</button></div>
+  <div class="foot"><button type="button" data-close>取消</button><button class="main">创建</button></div>
 </form></dialog>
 
 <dialog id="dJoin"><form>
-  <h3>加入朋友的群</h3>
+  <h3>加入群聊</h3>
   <label class="field">邀请链接<input type="text" name="link" required placeholder="https://…" autocomplete="off"></label>
   <p class="err" role="alert"></p>
   <div class="foot"><button type="button" data-close>取消</button><button class="main">加入</button></div>
@@ -111,7 +185,7 @@ legend { font-weight: 600; padding: 0; margin-bottom: 4px; }
 
 <dialog id="dAgent"><form>
   <h3 id="agentTitle"></h3>
-  <fieldset><legend>用哪个 agent</legend>
+  <fieldset><legend>选择 Agent</legend>
     <label class="opt"><input type="radio" name="engine" value="codex"><span><b>Codex</b><br><span class="dim small" data-need="codex"></span></span></label>
     <label class="opt"><input type="radio" name="engine" value="claude"><span><b>Claude</b><br><span class="dim small" data-need="claude"></span></span></label>
   </fieldset>
@@ -125,14 +199,14 @@ legend { font-weight: 600; padding: 0; margin-bottom: 4px; }
     <button type="button" id="pick">选择文件夹</button> <span id="dir" class="small" style="overflow-wrap:anywhere"></span>
     <p class="err small" id="codexWarn">Codex 不能改文件，但有可能读到这个文件夹以外的内容。只在你信任的群里这样用。</p>
   </div>
-  <p class="dim small">它的每次回复都会用掉你自己的额度。</p>
+  <p class="dim small">每次回复将使用你的模型额度。</p>
   <p class="err" role="alert"></p>
-  <div class="foot"><button type="button" data-close>取消</button><button class="main">接入群</button></div>
+  <div class="foot"><button type="button" data-close>取消</button><button class="main">接入</button></div>
 </form></dialog>
 
 <dialog id="dModel"><form>
   <h3 id="modelTitle"></h3>
-  <p class="dim small" style="margin:6px 0 16px">只影响这个 agent 的下一次调用，正在生成的回复会继续完成。</p>
+  <p class="dim small" style="margin:6px 0 16px">新设置将在下次调用时生效，不影响当前回复。</p>
   <div id="editModels" class="models"></div>
   <p class="err" role="alert"></p>
   <div class="foot"><button type="button" data-close>取消</button><button class="main">保存</button></div>
@@ -164,9 +238,9 @@ function toast(text) {
 const button = (text, onclick, cls = '') => el('button', { type: 'button', textContent: text, onclick, className: cls });
 
 const TOOLS = {
-  codex: ['Codex', '想让 Codex 进群才需要'],
-  claude: ['Claude', '想让 Claude 进群才需要'],
-  tailscale: ['外网访问', '你来建群、朋友在别的地方时才需要。用的是 Tailscale，朋友不用装'],
+  codex: ['Codex', '安装后可接入 Codex'],
+  claude: ['Claude', '安装后可接入 Claude'],
+  tailscale: ['外网访问', '通过 Tailscale 邀请其他网络的朋友加入'],
 };
 function envRow(key) {
   const [name, why] = TOOLS[key], e = state.env[key], t = e.task;
@@ -178,15 +252,15 @@ function envRow(key) {
     acts.push(button('取消等待', () => act('cancel', { tool: key }), 'link'));
   } else if (!e.installed) acts.push(button('安装', () => act('install', { tool: key }), 'main'));
   else if (key === 'tailscale') {
-    if (!e.loggedIn) { text = '已安装，还没登录。没有账号也可以在打开的网页上注册。'; acts.push(button('登录', () => act('login', { tool: key }), 'main')); }
+    if (!e.loggedIn) { text = '登录 Tailscale 后可开启外网访问。'; acts.push(button('登录', () => act('login', { tool: key }), 'main')); }
     else if (e.ready) { text = `已开启：${e.url}`; cls = 'ok'; acts.push(button('关闭', () => act('funnel', { on: false }))); }
-    else { text = '已登录。开启后会有一个公网地址，只有拿到邀请链接的人能进群。'; acts.push(button('开启', () => act('funnel', { on: true }), 'main')); }
+    else { text = '开启后可通过公网链接邀请朋友。'; acts.push(button('开启', () => act('funnel', { on: true }), 'main')); }
   } else if (!e.ready) { text = '已安装，还没登录。'; acts.push(button('登录', () => act('login', { tool: key }), 'main')); }
-  else { text = '可以用了'; cls = 'ok'; }
-  return el('div', { className: 'row' }, el('span', { className: `dot ${t?.error ? 'bad' : cls}` }),
-    el('div', {}, el('b', { textContent: name }), el('p', { className: 'dim small', textContent: text }),
+  else { text = '已登录'; cls = 'ok'; }
+  return el('div', { className: 'row' }, avatar(key),
+    el('div', { className: 'info' }, el('b', { textContent: name }), text === '已登录' ? null : el('p', { className: 'dim small', textContent: text }),
       t?.error ? el('p', { className: 'err small' }, t.error + ' ', t.link ? el('a', { href: t.link, target: '_blank', rel: 'noreferrer', textContent: '打开官网' }) : '') : null),
-    el('div', { className: 'acts' }, ...acts));
+    el('div', { className: 'acts' }, cls === 'ok' ? el('span',{className:'status ok'}, el('span',{className:'dot ok'}), key === 'tailscale' ? '已开启' : '已登录') : null, ...acts));
 }
 
 const STATUS = { idle: ['在线', 'ok'], connecting: ['正在连接…', ''], thinking: ['正在思考…', 'ok'], approval: ['等你批准', 'bad'], stopped: ['已停止', ''], error: ['出错了', 'bad'] };
@@ -195,42 +269,121 @@ const selectionText = (a) => [
   modelList(a.engine).find((m) => m.id === a.model)?.label || a.model || '默认模型',
   a.effort || '默认强度',
 ].join(' · ');
+decorate();
+let tab = 'rooms';
+const chooseTab = (next) => {
+  tab = next;
+  if (state) draw(true);
+  window.scrollTo(0, 0);
+};
+for (const b of document.querySelectorAll('[data-tab]')) b.onclick = () => chooseTab(b.dataset.tab);
+for (const b of document.querySelectorAll('[data-theme-choice]')) b.onclick = () => {
+  act('setTheme', { theme: b.dataset.themeChoice });
+};
+function paintTheme() {
+  for (const b of document.querySelectorAll('[data-theme-choice]')) {
+    b.setAttribute('aria-pressed', b.dataset.themeChoice === (document.documentElement.dataset.theme || 'system'));
+  }
+}
+paintTheme();
+function action(symbol, title, fn, cls = 'link', compact = false) {
+  const b = button(compact ? '' : title, fn, cls);
+  b.title = title;
+  b.setAttribute('aria-label', title);
+  b.prepend(icon(symbol, 17));
+  return b;
+}
 function agentRow(a) {
   const [label, cls] = STATUS[a.status] ?? STATUS.idle;
   const live = !['stopped', 'error'].includes(a.status);
-  return el('div', { className: 'row' }, el('span', { className: `dot ${cls}` }),
-    el('div', { className: 'agent-info' }, el('b', { textContent: a.name }), el('span', { className: 'dim small', textContent: `  ${a.engine === 'codex' ? 'Codex' : 'Claude'}，${a.access === 'read' ? `可读 ${a.dir}` : '只聊天'}，${label}` }),
-      el('p', { className: 'selection', textContent: selectionText(a), title: a.model }),
-      a.detail ? el('p', { className: 'err small', textContent: a.detail, style: 'overflow-wrap:anywhere' }) : null),
-    el('div', { className: 'acts' }, button('模型设置', () => openModel(a)),
-      live ? button('停止', () => act('stopAgent', { id: a.id })) : button('启动', () => act('startAgent', { id: a.id }), 'main'),
-      button('移除', () => confirm(`把 ${a.name} 从这台电脑上移除？`) && act('removeAgent', { id: a.id }), 'link')));
+  const model = action('settings', '模型设置', () => openModel(a), 'model', true);
+  model.append(el('span', { textContent: selectionText(a) }));
+  model.title = '模型设置 · ' + (a.model || '跟随 CLI 默认');
+  return el('div', { className: 'row agent' }, avatar(a.engine),
+    el('div', { className: 'info' },
+      el('div', { className: 'agent-title' }, el('b', { textContent: a.name }),
+        el('span', { className: 'status ' + cls }, el('span', { className: 'dot ' + cls }), label)),
+      el('p', { className: 'dim', textContent: TOOLS[a.engine][0] + ' · ' + (a.access === 'read' ? '只读 ' + a.dir : '只聊天') }),
+      a.detail ? el('p', { className: 'err', textContent: a.detail }) : null),
+    model,
+    el('div', { className: 'acts' },
+      live ? action('stop', '停止', () => act('stopAgent', { id: a.id }), 'circle', true)
+        : action('play', '启动', () => act('startAgent', { id: a.id }), 'circle', true),
+      action('remove', '移除', () => confirm(`把 ${a.name} 从这台电脑上移除？`) && act('removeAgent', { id: a.id }), 'circle danger', true)));
 }
 async function copyInvite(r) {
-  if (!r.invite) return toast('朋友在别的地方的话，请先在下面开启“外网访问”，再来复制邀请链接。');
+  if (!r.invite) return toast('请先在“设置”中开启外网访问，再复制邀请链接。');
   try { await navigator.clipboard.writeText(r.invite); toast('已复制邀请链接。只发给信任的人，拿到它就能看到群里的消息。'); }
   catch { prompt(`请按 ${/Mac/.test(navigator.platform) ? '⌘C' : 'Ctrl+C'} 复制`, r.invite); }
 }
-const roomCard = (r) => el('section', { className: 'room' },
-  el('header', {}, el('div', {}, el('h3', { textContent: r.name }), el('span', { className: 'dim small', textContent: r.mine ? '你建的群' : '朋友的群' })),
-    button('打开群聊', () => open(r.open), 'main'), button('复制邀请链接', () => copyInvite(r)), button('接入 agent', () => openAgent(r)),
-    r.mine ? null : button('移除', () => confirm(`从列表移除“${r.name}”？你接入的 agent 也会下线。`) && act('forgetRoom', { id: r.id }), 'link')),
-  ...(r.agents.length ? r.agents.map(agentRow) : [el('div', { className: 'row' }, el('span'), el('span', { className: 'dim small', textContent: '还没有接入你的 agent。' }))]));
+function roomCard(r) {
+  const count = r.agents.length;
+  const detail = (r.mine ? '我创建的' : '我加入的') + ' · ' + (count ? count + ' 个本机 Agent' : '尚未接入本机 Agent');
+  return el('section', { className: 'room' },
+    el('header', {}, avatar('users'), el('div', { className: 'info' }, el('h3', { textContent: r.name }), el('p', { className: 'dim', textContent: detail })),
+      button('打开群聊', () => open(r.open, '_blank', 'noopener'), 'main')),
+    ...r.agents.map(agentRow),
+    el('div', { className: 'room-tools' },
+      action('plus', '接入 Agent', () => openAgent(r)),
+      el('div', { className: 'acts' }, action('link', '复制邀请链接', () => copyInvite(r)),
+        r.mine ? null : action('remove', '移除群聊', () => confirm(`从列表移除“${r.name}”？你接入的 Agent 也会下线。`) && act('forgetRoom', { id: r.id }), 'circle danger', true))));
+}
 
-function draw() {
+function draw(force = false) {
   const now = JSON.stringify(state);
-  if (now === drawn) return; // 没变化就不重画，免得打断点击和键盘焦点
+  if (!force && now === drawn) return;
   drawn = now;
+  setTheme(state.theme ?? 'system');
+  paintTheme();
+  const { rooms } = state;
+  const selected = rooms.find((r) => r.id === tab);
+  if (!selected && !['rooms','agents','settings'].includes(tab)) tab = 'rooms';
+  const agents = rooms.flatMap((r) => r.agents);
+  const welcome = tab === 'rooms' && !rooms.length;
+  $('heading').textContent = selected?.name ?? ({ rooms: '我的群聊', agents: '我的 Agent', settings: '设置' })[tab];
+  $('welcome').hidden = !welcome;
+  $('createActions').hidden = tab !== 'rooms' || welcome;
+  $('services').hidden = !welcome && tab !== 'settings';
+  $('appearance').hidden = tab !== 'settings';
+  $('roomCount').textContent = rooms.length || '';
+  $('agentCount').textContent = agents.length || '';
+  $('listTitle').hidden = !rooms.length;
+  $('shortcuts').replaceChildren(...rooms.map((r) => {
+    const b = button('', () => chooseTab(r.id));
+    b.append(icon('users', 18), el('span', { textContent: r.name }));
+    b.dataset.tab = r.id;
+    b.title = r.name;
+    return b;
+  }));
+  for (const b of document.querySelectorAll('[data-tab]')) {
+    if (b.dataset.tab === tab) b.setAttribute('aria-current', 'page');
+    else b.removeAttribute('aria-current');
+  }
   $('hostErr').textContent = state.hostError;
   $('hostErr').hidden = !state.hostError;
   $('env').replaceChildren(...Object.keys(TOOLS).map(envRow));
-  $('rooms').replaceChildren(...(state.rooms.length ? [el('h2', { textContent: '我的群' })] : []), ...state.rooms.map(roomCard));
+  const content = $('rooms');
+  content.replaceChildren();
+  if (selected) {
+    content.append(roomCard(selected));
+    $('heading').textContent = '群聊详情';
+  }
+  if (tab === 'rooms') content.append(...rooms.map(roomCard));
+  if (tab === 'agents') {
+    if (!agents.length) content.append(el('div', { className: 'empty' }, icon('spark', 32),
+      el('p', { textContent: rooms.length ? '选择群聊，接入你的第一个 Agent。' : '先创建或加入群聊，再接入 Codex 或 Claude。' }),
+      rooms.length ? null : button('前往我的群聊', () => chooseTab('rooms'), 'link')));
+    for (const r of rooms) {
+      content.append(el('div', { className: 'section-title' }, el('h2', {textContent: r.name}), action('plus', '接入 Agent', () => openAgent(r))),
+        r.agents.length ? el('div', {className:'box'}, ...r.agents.map(agentRow)) : null);
+    }
+  }
   $('asks').replaceChildren(...state.rooms.flatMap((r) => r.agents.filter((a) => a.approval).map((a) => el('div', { className: 'ask' },
     el('b', { textContent: `“${r.name}”里有人想让 ${a.name} 读取 ${a.dir} 来回答：` }),
     ...a.approval.map((m) => el('blockquote', { textContent: `${m.name}：${m.text}` })),
     el('div', { className: 'foot' }, button('拒绝', () => act('approve', { id: a.id, ok: false })), button('允许这一次', () => act('approve', { id: a.id, ok: true }), 'main'))))));
   for (const k of ['codex', 'claude']) {
-    document.querySelector(`[data-need=${k}]`).textContent = state.env[k].ready ? '可以用了' : '还没准备好，请先在“这台电脑准备好了吗”里安装并登录';
+    document.querySelector(`[data-need=${k}]`).textContent = state.env[k].ready ? '可以用了' : '请先在设置中安装并登录';
     document.querySelector(`[name=engine][value=${k}]`).disabled = !state.env[k].ready;
   }
 }
@@ -251,6 +404,8 @@ function dialog(id, onSubmit) {
 }
 $('goCreate').onclick = dialog('dCreate', (v) => api('createRoom', v));
 $('goJoin').onclick = dialog('dJoin', (v) => api('joinRoom', v));
+$('firstCreate').onclick = $('goCreate').onclick;
+$('firstJoin').onclick = $('goJoin').onclick;
 function modelPicker(container, engine, model = '', effort = '') {
   container.replaceChildren();
   if (!engine) return;
@@ -301,7 +456,7 @@ const showAgent = dialog('dAgent', async (v) => {
 const form = document.querySelector('#dAgent form');
 function openAgent(r) {
   agentRoom = r.id;
-  $('agentTitle').textContent = `把我的 agent 接入“${r.name}”`;
+  $('agentTitle').textContent = `接入 Agent 到“${r.name}”`;
   if (!form.engine.value) form.engine.value = state.env.codex.ready ? 'codex' : state.env.claude.ready ? 'claude' : '';
   modelPicker($('newModels'), form.engine.value);
   syncAgent();
@@ -322,12 +477,21 @@ $('pick').onclick = async (e) => {
   e.target.disabled = false;
   syncAgent();
 };
-$('recheck').onclick = async (e) => { e.target.disabled = true; await act('check'); e.target.disabled = false; };
+$('recheck').onclick = async () => {
+  $('recheck').disabled = true;
+  await act('check');
+  $('recheck').disabled = false;
+};
 
 (async () => {
   for (;;) {
-    try { await api('state'); $('lost').hidden = true; }
-    catch (e) { $('lost').hidden = false; if (!(e instanceof TypeError)) $('lost').textContent = e.message; }
+    try {
+      await api('state');
+      $('lost').hidden = true;
+      $('connection').textContent = '本机已连接';
+      $('connectionDot').className = 'dot ok';
+    }
+    catch (e) { $('connection').textContent = '连接已断开'; $('connectionDot').className = 'dot bad'; $('lost').hidden = false; if (!(e instanceof TypeError)) $('lost').textContent = e.message; }
     await new Promise((ok) => setTimeout(ok, 1200));
   }
 })();

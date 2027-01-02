@@ -37,6 +37,26 @@ test('mentions: 最长匹配、中文紧跟、邮箱不算', () => {
   assert.equal(findMentions('@all 看看', members).all, true);
 });
 
+async function checkUI(base) {
+  const page = await fetch(base + '/');
+  assert.equal(page.status, 200);
+  const html = await page.text();
+  const policy = page.headers.get('content-security-policy');
+  assert.match(policy, /script-src [^;]*'self'/);
+  assert.match(policy, /style-src [^;]*'self'/);
+  for (const [file, type] of [['ui.css', 'text/css'], ['ui.js', 'text/javascript']]) {
+    assert.ok(html.includes('"/' + file + '"'));
+    const asset = await fetch(base + '/' + file);
+    assert.equal(asset.status, 200);
+    assert.equal(asset.headers.get('content-type').split(';')[0], type);
+    assert.equal(await asset.text(), fs.readFileSync(path.join(import.meta.dirname, file), 'utf8'));
+  }
+}
+
+test('群聊页面能加载共享样式和脚本', async (t) => {
+  await checkUI((await start(t)).base);
+});
+
 test('建群、加入、发言的权限', async (t) => {
   const s = await start(t);
   assert.equal((await s.call('/api/rooms', { name: 'x' }, 'wrong')).status, 403);
@@ -213,6 +233,11 @@ esac
     assert.equal(res.status, expected, data.error);
     return data;
   };
+  await checkUI(url.origin);
+  assert.equal((await api('state')).theme, 'system');
+  assert.equal((await api('setTheme', { theme: 'dark' })).theme, 'dark');
+  await api('setTheme', { theme: 'invalid' }, 400);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'config.json'), 'utf8')).theme, 'dark');
   await until(async () => {
     const { env } = await api('state');
     return env.claude.ready && env.codex.ready;

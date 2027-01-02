@@ -363,6 +363,7 @@ function stopAgent(id) {
 // ---------- 界面接口 ----------
 
 const view = () => ({
+  theme: config.theme ?? 'system',
   levels,
   env: Object.fromEntries(Object.entries(env).map(([k, { file, ...e }]) => [k, { ...e, task: tasks[k] }])),
   hostError,
@@ -382,6 +383,11 @@ const idle = (tool) => { if (tasks[tool]?.label) throw fail('正在进行中，�
 
 const routes = {
   state: () => {},
+  setTheme: ({ theme }) => {
+    if (!['light', 'dark', 'system'].includes(theme)) throw fail('请选择有效的外观。');
+    config.theme = theme;
+    save();
+  },
   check: () => { for (const t in tasks) if (tasks[t].error) delete tasks[t]; return check(); },
   install: (b) => { const t = toolOf(b); idle(t); install(t); },
   login: (b) => {
@@ -486,10 +492,14 @@ const panel = http.createServer(async (req, res) => {
   try {
     // 只认本机地址，防止恶意网页借 DNS 重绑定访问
     if (req.headers.host !== `127.0.0.1:${panel.address().port}`) return reply(403, { error: '拒绝访问' });
+    if (req.method === 'GET' && (req.url === '/ui.css' || req.url === '/ui.js')) {
+      res.writeHead(200, { 'content-type': req.url === '/ui.css' ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8', 'cache-control': 'no-cache' });
+      return res.end(fs.readFileSync(path.join(HERE, req.url.slice(1))));
+    }
     if (req.method === 'GET' && req.url === '/') {
       res.writeHead(200, {
         'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
-        'content-security-policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+        'content-security-policy': "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
       });
       return res.end(fs.readFileSync(path.join(HERE, 'app.html')));
     }
