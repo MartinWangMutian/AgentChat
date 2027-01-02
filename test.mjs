@@ -141,6 +141,20 @@ test('Windows 批处理能进入 Node 连接器并显示用法', { skip: process
   });
   // 不传邀请链接，验证运行到了 connect.mjs，而不会真的连接服务器。
   assert.match(result.stderr, /node connect\.mjs/);
+  const long = spawnSync('cmd.exe', ['/d', '/c', 'agentchat.cmd', 'connect', 'http://localhost/#test',
+    '--agent', 'codex', '--name', 'bot', '--access', 'chat', '--model', 'test', '--effort', 'invalid'], {
+    cwd: import.meta.dirname, encoding: 'utf8', timeout: 10000,
+  });
+  assert.match(long.stderr, /--effort 可选/);
+});
+
+test('命令行在联网前校验模型和推理强度', () => {
+  for (const [engine, flag, value] of [['codex', '--model', '--version'], ['claude', '--effort', 'ultra'], ['codex', '--effort', 'invalid']]) {
+    const r = spawnSync(process.execPath, ['connect.mjs', 'connect', 'http://localhost/#test', '--agent', engine, flag + '=' + value],
+      { cwd: import.meta.dirname, encoding: 'utf8', timeout: 5000 });
+    assert.equal(r.status, 1);
+    assert.ok(r.stderr.split('\n')[0].includes(flag));
+  }
 });
 
 async function until(check, label) {
@@ -164,8 +178,15 @@ case "$1" in
   auth) echo '{"loggedIn":true}' ;;
   login) echo 'Logged in' ;;
   features) echo 'shell_tool stable true' ;;
-  -p) cat > "$HOME/prompt"; echo '{"result":"Claude OK"}' ;;
-  exec) cat > "$HOME/prompt"; echo '{"type":"item.completed","item":{"type":"agent_message","text":"Codex OK"}}' ;;
+  debug) echo '{"models":[{"slug":"test-model","visibility":"list","supported_reasoning_levels":[{"effort":"medium"}]},{"slug":"hidden","visibility":"hide"}]}' ;;
+  -p)
+    if [ "$2" = "--input-format" ]; then
+      cat > /dev/null
+      echo '{"type":"control_response","response":{"request_id":"models","response":{"models":[{"value":"opus","resolvedModel":"test-opus","displayName":"Test Opus","supportedEffortLevels":["high"]},{"value":"basic"}],"account":"private-field"}}}'
+    else
+      echo "$@" > "$HOME/args"; cat > "$HOME/prompt"; echo '{"result":"Claude OK"}'
+    fi ;;
+  exec) echo "$@" > "$HOME/args"; cat > "$HOME/prompt"; echo '{"type":"item.completed","item":{"type":"agent_message","text":"Codex OK"}}' ;;
   *) exit 1 ;;
 esac
 `;
@@ -185,19 +206,24 @@ esac
   let output = '';
   panel.stdout.on('data', (d) => { output += d; });
   const url = new URL(await until(() => /^READY (.+)$/m.exec(output)?.[1], '面板启动'));
-  const api = async (name, body = {}) => {
+  const api = async (name, body = {}, expected = 200) => {
     const res = await fetch(url.origin + '/api/' + name, { method: 'POST', body: JSON.stringify(body),
       headers: { authorization: 'Bearer ' + url.hash.slice(1) } });
     const data = await res.json();
-    assert.equal(res.status, 200, data.error);
+    assert.equal(res.status, expected, data.error);
     return data;
   };
   await until(async () => {
     const { env } = await api('state');
     return env.claude.ready && env.codex.ready;
   }, '模拟 CLI 就绪');
+  const { env } = await api('state');
+  assert.deepEqual(env.codex.models, [{ id: 'test-model', label: 'test-model', efforts: ['medium'] }]);
+  assert.deepEqual(env.claude.models.map((m) => m.id), ['test-opus', 'basic']);
+  assert.ok(!JSON.stringify(env).includes('private-field'));
+  const args = () => fs.readFileSync(path.join(dir, 'args'), 'utf8').trim();
   const room = (await api('joinRoom', { link: s.base + '/#' + key })).rooms[0].id;
-  const add = (engine, access) => api('addAgent', { room, name: '-bot', engine, access, dir });
+  const add = (engine, access, options = {}) => api('addAgent', { room, name: '-bot', engine, access, dir, ...options });
   const agent = async () => (await api('state')).rooms[0].agents[0];
   const status = (expected) => until(async () => {
     const a = await agent();
@@ -212,6 +238,10 @@ esac
   const original = '@-bot 保留这个问题';
   await send(original);
   await status('approval');
+  await api('setModel', { id, model: 'basic', effort: 'high' }, 400);
+  await api('setModel', { id, model: 'invalid & id' }, 400);
+  await api('setModel', { id, model: 'test-opus', effort: 'high' });
+  assert.equal((await agent()).status, 'approval');
   const reconnected = new Promise((resolve) => {
     const observe = (req) => {
       if (req.url.startsWith('/api/events?')) { s.server.off('request', observe); resolve(true); }
@@ -225,6 +255,7 @@ esac
   assert.equal((await agent()).approval[0].text, original);
   await api('approve', { id, ok: true });
   await until(() => replies().length, '首次回答');
+  assert.match(args(), /--model test-opus --effort high$/);
   const prompt = fs.readFileSync(path.join(dir, 'prompt'), 'utf8');
   assert.ok(prompt.includes(original));
   assert.ok(!prompt.includes('Y'.repeat(100)));
@@ -235,14 +266,27 @@ esac
   await api('stopAgent', { id });
   await api('stopAgent', { id });
   await status('stopped');
+  await api('setModel', { id, model: 'custom-v1', effort: 'medium' });
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'config.json'), 'utf8')).agents[0].model, 'custom-v1');
   await api('startAgent', { id });
   await status('idle');
+  await send('@-bot 重启后');
+  await status('approval');
+  await api('approve', { id, ok: true });
+  await until(() => replies().length === 3, '重启后回答');
+  assert.match(args(), /--model custom-v1 --effort medium$/);
   await api('removeAgent', { id });
-  await add('codex', 'chat');
-  await status('idle');
+  await add('codex', 'chat', { model: 'test-model', effort: 'medium' });
+  const codex = await status('idle');
   await send('@-bot 切换后');
-  await until(() => replies().length === 3, '切换后回答');
+  await until(() => replies().length === 4, '切换后回答');
+  assert.match(args(), /--model test-model --effort medium -$/);
+  await api('setModel', { id: codex.id, model: '', effort: '' });
+  await send('@-bot 恢复默认');
+  await until(() => replies().length === 5, '默认设置回答');
+  assert.doesNotMatch(args(), /--model|--effort/);
   assert.deepEqual(replies().map((m) => [m.engine, m.text]), [
-    ['claude', 'Claude OK'], ['claude', '主人没有批准这次请求。'], ['codex', 'Codex OK'],
+    ['claude', 'Claude OK'], ['claude', '主人没有批准这次请求。'], ['claude', 'Claude OK'],
+    ['codex', 'Codex OK'], ['codex', 'Codex OK'],
   ]);
 });

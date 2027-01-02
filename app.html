@@ -30,7 +30,13 @@ button.link { border: 0; background: none; padding: 4px 6px; color: var(--dim); 
 button.link:hover { color: var(--ink); text-decoration: underline; }
 a { color: var(--accent); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-input[type=text] { font: inherit; color: inherit; width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); }
+  input[type=text], select { font: inherit; color: inherit; width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); }
+  .models { display: grid; grid-template-columns: minmax(0, 3fr) minmax(120px, 2fr); gap: 10px; }
+  .models label { font-weight: 600; min-width: 0; }
+  .models select, .models input { margin-top: 4px; font-weight: 400; }
+  .models .wide { grid-column: 1 / -1; overflow-wrap: anywhere; }
+  .agent-info { min-width: 0; overflow-wrap: anywhere; }
+  .selection { color: var(--accent); font-size: 13px; margin: 1px 0 0; }
 
 .choice { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 20px; }
 .choice button { white-space: normal; text-align: left; padding: 20px; border-radius: 10px; }
@@ -63,6 +69,11 @@ legend { font-weight: 600; padding: 0; margin-bottom: 4px; }
 .foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
 #toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 8px 16px; border-radius: 6px; max-width: 90vw; }
 @media (max-width: 560px) { .choice { grid-template-columns: 1fr; } }
+  @media (max-width: 480px) {
+    .room .row { grid-template-columns: 10px minmax(0, 1fr); gap: 6px 10px; }
+    .room .acts { grid-column: 2; flex-wrap: wrap; }
+    .models { grid-template-columns: minmax(0, 1fr); }
+  }
 </style>
 </head>
 <body>
@@ -105,6 +116,7 @@ legend { font-weight: 600; padding: 0; margin-bottom: 4px; }
     <label class="opt"><input type="radio" name="engine" value="claude"><span><b>Claude</b><br><span class="dim small" data-need="claude"></span></span></label>
   </fieldset>
   <label class="field">它在群里的名字<input type="text" name="name" maxlength="24" required placeholder="例如：小明的codex"></label>
+  <div id="newModels" class="models"></div>
   <fieldset><legend>它能看到什么</legend>
     <label class="opt"><input type="radio" name="access" value="chat" checked><span><b>只聊天（推荐）</b><br><span class="dim small">碰不到你电脑上的文件。</span></span></label>
     <label class="opt"><input type="radio" name="access" value="read"><span><b>可以读一个项目文件夹</b><br><span class="dim small">不能修改。每次有人请求，都要你在这里点“允许”。</span></span></label>
@@ -118,6 +130,13 @@ legend { font-weight: 600; padding: 0; margin-bottom: 4px; }
   <div class="foot"><button type="button" data-close>取消</button><button class="main">接入群</button></div>
 </form></dialog>
 
+<dialog id="dModel"><form>
+  <h3 id="modelTitle"></h3>
+  <p class="dim small" style="margin:6px 0 16px">只影响这个 agent 的下一次调用，正在生成的回复会继续完成。</p>
+  <div id="editModels" class="models"></div>
+  <p class="err" role="alert"></p>
+  <div class="foot"><button type="button" data-close>取消</button><button class="main">保存</button></div>
+</form></dialog>
 <div id="toast" role="status" hidden></div>
 
 <script>
@@ -171,13 +190,20 @@ function envRow(key) {
 }
 
 const STATUS = { idle: ['在线', 'ok'], connecting: ['正在连接…', ''], thinking: ['正在思考…', 'ok'], approval: ['等你批准', 'bad'], stopped: ['已停止', ''], error: ['出错了', 'bad'] };
+const modelList = (engine) => state.env[engine]?.models ?? [];
+const selectionText = (a) => [
+  modelList(a.engine).find((m) => m.id === a.model)?.label || a.model || '默认模型',
+  a.effort || '默认强度',
+].join(' · ');
 function agentRow(a) {
   const [label, cls] = STATUS[a.status] ?? STATUS.idle;
   const live = !['stopped', 'error'].includes(a.status);
   return el('div', { className: 'row' }, el('span', { className: `dot ${cls}` }),
-    el('div', {}, el('b', { textContent: a.name }), el('span', { className: 'dim small', textContent: `  ${a.engine === 'codex' ? 'Codex' : 'Claude'}，${a.access === 'read' ? `可读 ${a.dir}` : '只聊天'}，${label}` }),
+    el('div', { className: 'agent-info' }, el('b', { textContent: a.name }), el('span', { className: 'dim small', textContent: `  ${a.engine === 'codex' ? 'Codex' : 'Claude'}，${a.access === 'read' ? `可读 ${a.dir}` : '只聊天'}，${label}` }),
+      el('p', { className: 'selection', textContent: selectionText(a), title: a.model }),
       a.detail ? el('p', { className: 'err small', textContent: a.detail, style: 'overflow-wrap:anywhere' }) : null),
-    el('div', { className: 'acts' }, live ? button('停止', () => act('stopAgent', { id: a.id })) : button('启动', () => act('startAgent', { id: a.id }), 'main'),
+    el('div', { className: 'acts' }, button('模型设置', () => openModel(a)),
+      live ? button('停止', () => act('stopAgent', { id: a.id })) : button('启动', () => act('startAgent', { id: a.id }), 'main'),
       button('移除', () => confirm(`把 ${a.name} 从这台电脑上移除？`) && act('removeAgent', { id: a.id }), 'link')));
 }
 async function copyInvite(r) {
@@ -225,15 +251,59 @@ function dialog(id, onSubmit) {
 }
 $('goCreate').onclick = dialog('dCreate', (v) => api('createRoom', v));
 $('goJoin').onclick = dialog('dJoin', (v) => api('joinRoom', v));
+function modelPicker(container, engine, model = '', effort = '') {
+  container.replaceChildren();
+  if (!engine) return;
+  const models = modelList(engine);
+  const option = (value, textContent) => el('option', { value, textContent });
+  const pick = el('select', { name: 'model' }, option('', '跟随 CLI 默认'),
+    ...models.map((m) => option(m.id, m.label)), option('*', '自定义模型 ID…'));
+  const custom = el('input', { type: 'text', name: 'customModel', maxLength: 128, required: true, autocomplete: 'off', placeholder: '填写 CLI 接受的完整模型 ID' });
+  const customRow = el('label', { className: 'wide' }, '模型 ID', custom);
+  const strength = el('select', { name: 'effort' });
+  const hint = el('div', { className: 'dim small wide' });
+  pick.value = !model || models.some((m) => m.id === model) ? model : '*';
+  if (pick.value === '*') custom.value = model;
+  function update(previous) {
+    customRow.hidden = custom.disabled = pick.value !== '*';
+    const info = models.find((m) => m.id === pick.value);
+    const choices = info?.efforts ?? state.levels[engine];
+    strength.replaceChildren(option('', choices.length ? '默认' : '不支持调节'), ...choices.map((v) => option(v, v)));
+    strength.disabled = !choices.length;
+    strength.value = choices.includes(previous) ? previous : '';
+    hint.textContent = info?.id || (pick.value === '*' ? '自定义模型和强度需由本机 CLI 支持。'
+      : models.length ? '不指定模型时，由本机 CLI 选择。' : '未获取到模型列表，可用默认模型或手填 ID。');
+  }
+  pick.onchange = () => update(strength.value);
+  update(effort);
+  container.append(el('label', {}, '模型', pick), el('label', {}, '推理强度', strength), customRow, hint);
+}
+function selectedModel(v) {
+  const model = v.model === '*' ? v.customModel.trim() : v.model;
+  if (v.model === '*' && !model) throw new Error('请填写模型 ID。');
+  return { model, effort: v.effort || '' };
+}
+let editingId;
+const showModel = dialog('dModel', async (v) => {
+  await api('setModel', { id: editingId, ...selectedModel(v) });
+  toast('模型设置已保存，下次调用生效。');
+});
+function openModel(a) {
+  editingId = a.id;
+  $('modelTitle').textContent = `${a.name} 的模型设置 · ${TOOLS[a.engine][0]}`;
+  modelPicker($('editModels'), a.engine, a.model, a.effort);
+  showModel();
+}
 const showAgent = dialog('dAgent', async (v) => {
   if (!v.engine) throw new Error('请先准备好 Codex 或 Claude。');
-  await api('addAgent', { ...v, dir, room: agentRoom });
+  await api('addAgent', { ...v, ...selectedModel(v), dir, room: agentRoom });
 });
 const form = document.querySelector('#dAgent form');
 function openAgent(r) {
   agentRoom = r.id;
   $('agentTitle').textContent = `把我的 agent 接入“${r.name}”`;
   if (!form.engine.value) form.engine.value = state.env.codex.ready ? 'codex' : state.env.claude.ready ? 'claude' : '';
+  modelPicker($('newModels'), form.engine.value);
   syncAgent();
   showAgent();
 }
@@ -242,7 +312,10 @@ function syncAgent() {
   $('codexWarn').hidden = form.engine.value !== 'codex';
   $('dir').textContent = dir || '还没选择';
 }
-form.onchange = syncAgent;
+form.onchange = (e) => {
+  if (e.target.name === 'engine') modelPicker($('newModels'), form.engine.value);
+  syncAgent();
+};
 $('pick').onclick = async (e) => {
   e.target.disabled = true;
   try { dir = (await api('pickDir')).dir || dir; } catch (x) { toast(x.message); }

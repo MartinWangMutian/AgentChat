@@ -1,7 +1,7 @@
 // AgentChat 连接器：在你自己的电脑上运行，把本机的 Codex 或 Claude Code 接进群。
 // 只主动向服务器发起连接，不开端口；agent 的登录凭证不会离开这台电脑。
 //
-//   node connect.mjs "<邀请链接>" --agent codex|claude --name <名字> [--access read] [--auto] [--model <模型>]
+//   node connect.mjs "<邀请链接>" --agent codex|claude --name <名字> [--access read] [--auto] [--model <模型>] [--effort <强度>]
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -32,9 +32,19 @@ const die = (msg) => { fs.writeSync(2, gui ? `FATAL ${msg}\n` : `${msg}\n`); pro
 const plain = (s) => String(s).replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, ' ');
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
-let opts, invite;
+// connect.mjs 也可以单独下载，参数校验不依赖桌面端或群服务器。
+function modelArgs(engine, model = '', effort = '') {
+  if (model && !/^[\w][\w.:[\]-]{0,127}$/.test(model)) throw new Error('--model 格式不对');
+  const levels = engine === 'claude' ? ['low', 'medium', 'high', 'xhigh', 'max']
+    : ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'];
+  if (effort && !levels.includes(effort)) throw new Error(`--effort 可选：${levels.join(', ')}`);
+  return [...(model ? ['--model', model] : []), ...(effort ? ['--effort', effort] : [])];
+}
+
+let opts, invite, selection;
 try {
   const args = process.argv.slice(2);
+  if (args[0] === 'connect') args.shift(); // agentchat.cmd 用 %* 转发全部参数
   // 兼容旧邀请命令里的 --name -bot。新命令统一用 --name=名字。
   const nameAt = args.indexOf('--name');
   if (nameAt >= 0 && /^-(?!-)/.test(args[nameAt + 1])) args.splice(nameAt, 2, `--name=${args[nameAt + 1]}`);
@@ -43,7 +53,7 @@ try {
     allowPositionals: true,
     options: {
       agent: { type: 'string' }, name: { type: 'string' }, access: { type: 'string', default: 'chat' },
-      auto: { type: 'boolean', default: false }, model: { type: 'string' },
+      auto: { type: 'boolean', default: false }, model: { type: 'string' }, effort: { type: 'string' },
     },
   });
   opts = values;
@@ -51,11 +61,20 @@ try {
   if (!invite.hash || !['http:', 'https:'].includes(invite.protocol)) throw new Error('邀请链接不完整');
   if (!['codex', 'claude'].includes(opts.agent)) throw new Error('--agent 要填 codex 或 claude');
   if (!['chat', 'read'].includes(opts.access)) throw new Error('--access 要填 chat 或 read');
-  if (opts.model && !/^[\w.:[\]-]+$/.test(opts.model)) throw new Error('--model 格式不对');
+  selection = modelArgs(opts.agent, opts.model, opts.effort);
   opts.name ??= opts.agent;
 } catch (e) {
-  die(`${e.message}\n\n用法：node connect.mjs "<邀请链接>" --agent codex|claude --name <名字> [--access read] [--auto] [--model <模型>]`);
+  die(`${e.message}\n\n用法：node connect.mjs "<邀请链接>" --agent codex|claude --name <名字> [--access read] [--auto] [--model <模型>] [--effort <强度>]`);
 }
+// 只有本机面板能更换模型。设置消息不能被当成批准或拒绝。
+let pendingApproval;
+if (gui) process.on('message', (m) => {
+  if (m.type === 'selection') selection = modelArgs(opts.agent, m.model, m.effort);
+  if (m.type === 'approval' && pendingApproval) {
+    pendingApproval(m.ok === true);
+    pendingApproval = null;
+  }
+});
 const base = invite.origin;
 const key = invite.hash.slice(1);
 if (opts.access === 'read' && !opts.auto && !gui && !process.stdin.isTTY) die('read 权限需要在终端里逐条批准请求；如果想自动放行，请加 --auto。');
@@ -86,7 +105,7 @@ function findCli(name) {
 
 function run(cli, args, { cwd, input }) {
   return new Promise((resolve, reject) => {
-    // npm 装的 .cmd 只能经 shell 启动；args 全是本文件里的固定值，群消息只走 stdin
+    // npm 装的 .cmd 只能经 shell 启动；模型参数已校验，群消息只走 stdin
     const shell = /\.cmd$/i.test(cli);
     const env = { ...process.env };
     for (const k of Object.keys(env)) if (/^CLAUDE(CODE$|_CODE_(ENTRYPOINT|SESSION|SSE|CHILD))/.test(k)) delete env[k];
@@ -115,9 +134,8 @@ const engines = {
   claude: () => {
     const args = ['-p', '--output-format', 'json', '--no-session-persistence', '--restricted', '--strict-mcp-config',
       '--disable-slash-commands', '--permission-prompts', 'none', '--tools', read ? 'Read,Grep,Glob' : ''];
-    if (opts.model) args.push('--model', opts.model);
     return async (input) => {
-      const { code, out, err } = await run(cli, args, { cwd, input });
+      const { code, out, err } = await run(cli, [...args, ...selection], { cwd, input });
       let r;
       try { r = JSON.parse(out); } catch { throw new Error(err || out || `退出码 ${code}`); }
       if (r.is_error || typeof r.result !== 'string') throw new Error(r.result || err || `退出码 ${code}`);
@@ -133,10 +151,8 @@ const engines = {
     if (!read) off.push('shell_tool', 'unified_exec', 'code_mode_host', 'view_image', 'workspace_dependencies');
     const args = ['exec', '--json', '--ephemeral', '--ignore-user-config', '--ignore-rules', '--skip-git-repo-check', '-s', 'read-only',
       '-c', 'approval_policy="never"', '-c', 'web_search="disabled"', ...off.filter((f) => known.has(f)).flatMap((f) => ['--disable', f])];
-    if (opts.model) args.push('-m', opts.model);
-    args.push('-');
     return async (input) => {
-      const { code, out, err } = await run(cli, args, { cwd, input });
+      const { code, out, err } = await run(cli, [...args, ...selection, '-'], { cwd, input });
       let reply = '', error = '';
       for (const line of out.split('\n')) {
         let e;
@@ -239,7 +255,7 @@ async function approve(asks) {
   if (!read || opts.auto) return true;
   await setStatus('approval');
   if (gui) {
-    const answer = new Promise((ok) => process.once('message', (m) => ok(m.ok === true)));
+    const answer = new Promise((ok) => { pendingApproval = ok; });
     process.send({ type: 'approval', asks: asks.map((m) => ({ name: plain(m.name), text: plain(m.text) })) });
     return answer;
   }

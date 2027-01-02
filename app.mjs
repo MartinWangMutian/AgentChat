@@ -27,8 +27,12 @@ const save = () => {
   fs.renameSync(configFile + '.tmp', configFile);
 };
 
-const exec = (file, args, timeout = 20000) => new Promise((ok) => {
-  execFile(file, args, { timeout, windowsHide: true, encoding: 'utf8', shell: /\.cmd$/i.test(file) }, (e, out, err) => ok({ code: e ? (e.code ?? 1) : 0, out: out ?? '', err: err ?? '' }));
+const exec = (file, args, timeout = 20000, input) => new Promise((ok) => {
+  const child = execFile(file, args, { timeout, windowsHide: true, maxBuffer: 8 * 1024 * 1024, encoding: 'utf8', shell: /\.cmd$/i.test(file) }, (e, out, err) => ok({ code: e ? (e.code ?? 1) : 0, out: out ?? '', err: err ?? '' }));
+  if (input !== undefined) {
+    child.stdin.on('error', () => {});
+    child.stdin.end(input);
+  }
 });
 const openUrl = (url) => (mac ? spawn('/usr/bin/open', [url], { stdio: 'ignore' }) : spawn('rundll32.exe', ['url.dll,FileProtocolHandler', url], { stdio: 'ignore' }));
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
@@ -92,6 +96,51 @@ async function find(tool) {
 }
 const json = (s) => { try { return JSON.parse(s); } catch { return null; } };
 
+const MODEL_ID = /^[\w][\w.:[\]-]{0,127}$/;
+const levels = {
+  codex: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'],
+  claude: ['low', 'medium', 'high', 'xhigh', 'max'],
+};
+
+// 只取本机 CLI 的模型信息。Claude 的初始化响应还包含账号等字段，不能原样传给面板。
+async function listModels(engine, file) {
+  const models = [];
+  function add(id, label, efforts) {
+    if (typeof id !== 'string' || !MODEL_ID.test(id) || models.some((m) => m.id === id)) return;
+    models.push({ id, label: String(label || id), efforts: levels[engine].filter((v) => efforts?.includes(v)) });
+  }
+  if (engine === 'codex') {
+    const { out } = await exec(file, ['debug', 'models'], 10000);
+    let catalog = json(out);
+    if (!catalog?.models) {
+      const home = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
+      catalog = json(await fs.promises.readFile(path.join(home, 'models_cache.json'), 'utf8').catch(() => ''));
+    }
+    for (const m of catalog?.models ?? []) {
+      if (m.visibility === 'list') add(m.slug, m.display_name, m.supported_reasoning_levels?.map((v) => v.effort));
+    }
+  } else {
+    // 仅初始化，不发送用户消息，不生成回复。
+    const init = { type: 'control_request', request_id: 'models', request: { subtype: 'initialize' } };
+    const { out } = await exec(file, ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
+      '--no-session-persistence', '--restricted', '--strict-mcp-config', '--disable-slash-commands', '--tools='],
+      10000, JSON.stringify(init) + '\n');
+    const response = out.split('\n').map(json).find((m) => m?.type === 'control_response' && m.response?.request_id === 'models');
+    for (const m of response?.response.response?.models ?? []) {
+      if (m.value !== 'default') add(m.resolvedModel || m.value, m.displayName, m.supportedEffortLevels);
+    }
+  }
+  return models;
+}
+
+function selection(engine, b) {
+  const model = String(b.model ?? '').trim(), effort = String(b.effort ?? '').trim();
+  if (model && !MODEL_ID.test(model)) throw fail('请填写有效的模型 ID，不能包含空格。');
+  const known = env[engine].models?.find((m) => m.id === model);
+  if (effort && !(known?.efforts ?? levels[engine]).includes(effort)) throw fail('此模型不支持所选推理强度。');
+  return { model, effort };
+}
+
 async function checkOne(tool) {
   const file = await find(tool);
   if (!file) return { installed: false, ready: false };
@@ -115,6 +164,7 @@ async function checkOne(tool) {
       }
     }
   }
+  if (e.ready && levels[tool]) e.models = await listModels(tool, file).catch(() => []);
   return e;
 }
 let checking = null;
@@ -267,7 +317,10 @@ function startAgent(a) {
   if (!env[a.engine].ready) throw fail(`${a.engine === 'codex' ? 'Codex' : 'Claude'} 还没准备好，请先安装并登录。`);
   if (a.access === 'read' && !fs.existsSync(a.dir)) throw fail('项目文件夹不见了，请移除后重新添加。');
   const r = { status: 'connecting', detail: '', approval: null };
-  r.child = fork(path.join(HERE, 'connect.mjs'), [`${room.base}/#${room.key}`, '--agent', a.engine, `--name=${a.name}`, '--access', a.access], {
+  const args = [`${room.base}/#${room.key}`, '--agent', a.engine, `--name=${a.name}`, '--access', a.access];
+  if (a.model) args.push('--model', a.model);
+  if (a.effort) args.push('--effort', a.effort);
+  r.child = fork(path.join(HERE, 'connect.mjs'), args, {
     cwd: a.access === 'read' ? a.dir : HOME, silent: true, windowsHide: true,
     env: { ...process.env, [`${a.engine.toUpperCase()}_PATH`]: env[a.engine].file },
   });
@@ -310,6 +363,7 @@ function stopAgent(id) {
 // ---------- 界面接口 ----------
 
 const view = () => ({
+  levels,
   env: Object.fromEntries(Object.entries(env).map(([k, { file, ...e }]) => [k, { ...e, task: tasks[k] }])),
   hostError,
   rooms: config.rooms.map((r) => ({
@@ -317,7 +371,8 @@ const view = () => ({
     invite: r.mine ? (env.tailscale.url ? `${env.tailscale.url}/#${r.key}` : null) : `${r.base}/#${r.key}`,
     agents: config.agents.filter((a) => a.room === r.id).map((a) => {
       const { status = 'stopped', detail = '', approval = null } = running.get(a.id) ?? {};
-      return { id: a.id, name: a.name, engine: a.engine, access: a.access, dir: a.dir, status, detail, approval };
+      return { id: a.id, name: a.name, engine: a.engine, model: a.model ?? '', effort: a.effort ?? '',
+        access: a.access, dir: a.dir, status, detail, approval };
     }),
   })),
 });
@@ -391,10 +446,19 @@ const routes = {
     const access = b.access === 'read' ? 'read' : 'chat';
     if (access === 'read' && !(b.dir && fs.existsSync(b.dir) && fs.statSync(b.dir).isDirectory())) throw fail('请选择项目文件夹。');
     if (config.agents.some((a) => a.room === room.id && a.name.toLowerCase() === name.toLowerCase())) throw fail('你在这个群里已经有同名的 agent 了。');
-    const a = { id: newId(), room: room.id, name, engine: b.engine, access, on: true, dir: access === 'read' ? b.dir : undefined };
+    const a = { id: newId(), room: room.id, name, engine: b.engine, ...selection(b.engine, b),
+      access, on: true, dir: access === 'read' ? b.dir : undefined };
     startAgent(a);
     config.agents.push(a);
     save();
+  },
+  setModel: (b) => {
+    const a = byId(config.agents, b.id);
+    const next = selection(a.engine, b);
+    const r = running.get(a.id);
+    Object.assign(a, next);
+    save();
+    if (r?.child?.connected && !r.stopping) r.child.send({ type: 'selection', ...next });
   },
   startAgent: (b) => { const a = byId(config.agents, b.id); startAgent(a); a.on = true; save(); },
   stopAgent: (b) => { stopAgent(b.id); byId(config.agents, b.id).on = false; save(); },
